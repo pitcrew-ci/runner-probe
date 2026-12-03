@@ -122,6 +122,12 @@ jobs:
           net-checks: 'false'
           artifact: 'true'
           retention-days: '7'
+      - name: Show the section errors
+        if: always()
+        shell: bash
+        env:
+          PROBE_JSON: ${{ steps.probe.outputs.json }}
+        run: python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["probe"]["errors"]); print(d["disk"]); print(d["probe"]["section_ms"])' "$PROBE_JSON"
       - name: Check action JSON output
         # The default shell on Windows is PowerShell. Use bash for this check.
         shell: bash

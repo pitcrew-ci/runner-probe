@@ -14,7 +14,7 @@ Documentation is at <https://pitcrew-ci.dev>.
 
 | File | Purpose |
 | --- | --- |
-| `probe.sh` | The probe. Bash 3.2 or later and POSIX tools. It uses python3 or jq when one is present. |
+| `probe.sh` | The probe. Bash 3.2 or later and POSIX tools. Bash 3.2 and macOS are not tested. It uses python3 or jq when one is present. |
 | `action.yml` | A composite action: a node step for the cache service hosts, the probe, and the artifact upload. |
 | `workflow.example.yml` | An example workflow: `workflow_dispatch`, a weekly cron, a matrix of `runs-on` labels, and a compare job. |
 | `compare.py` | Merges several JSON files into one table (Markdown or CSV). Python standard library only. |
@@ -83,7 +83,7 @@ are skipped.
 | `virt` | `systemd-detect-virt` (VM and container), DMI vendor, product, BIOS and board (no serial, no UUID), `/dev/kvm` and its access, the nested KVM parameter, container marker files, Xen. |
 | `runner` | User, UID, groups, home, shell, umask, ulimits, sudo (`sudo -n true` only), runner directory and version, configuration file present (a JIT runner has none), the ephemeral flag, `_diag` log counts, other workspaces and cached actions (signs of reuse), `/tmp` entry count. |
 | `gpu` | `lspci` display devices, `nvidia-smi` name, memory and driver, `/dev/nvidia0`, DRI render nodes. |
-| `containers` | Docker client and server, storage driver, cgroup driver, root directory, log driver, userland proxy, images and containers, registry mirrors, security options, buildx, compose, podman, buildah, skopeo, containerd, runc, crun, nerdctl, qemu-img, binfmt QEMU handlers. |
+| `containers` | Docker client and server, storage driver, cgroup driver, root directory, log driver, userland proxy (`null` means that `daemon.json` does not set it, so Docker uses its default), images and containers, registry mirrors, security options, buildx, compose, podman, buildah, skopeo, containerd, runc, crun, nerdctl, qemu-img, binfmt QEMU handlers. |
 | `toolchains` | The first version line of about 50 tools: node, npm, python, go, java, rustc, gcc, clang, dotnet, git, gh and others. Slow tools and tools that can download files (gradle, bazel, az, aws, gcloud, kubectl) get their path only. |
 | `toolcache` | The hosted tool cache directory, its tools and versions, its size (`du`, 30 s limit). |
 | `packages` | dpkg, rpm or apk package count. APT mirror host names. Active APT and maintenance systemd units. |

@@ -45,6 +45,7 @@ DOCTOR_KEYS = (
     ("cgroup", "psi_io_some_avg10", "num"),
     ("cgroup", "psi_memory_some_avg10", "num"),
     ("containers", "docker_log_driver", "str"),
+    # Type "bool": the key is true or false when daemon.json sets it, else null.
     ("containers", "docker_userland_proxy", "bool"),
     ("network", "resolv_ndots", "num"),
     ("packages", "apt_timers_active", "str_list"),
@@ -73,11 +74,15 @@ def check_type(val, kind):
 
 
 def main():
-    if len(sys.argv) != 2:
-        return fail("usage: check_json.py FILE")
+    args = sys.argv[1:]
+    # --allow-skipped: the run used a small --budget, so sections may be skipped.
+    allow_skipped = "--allow-skipped" in args
+    args = [a for a in args if a != "--allow-skipped"]
+    if len(args) != 1:
+        return fail("usage: check_json.py [--allow-skipped] FILE")
 
     try:
-        with open(sys.argv[1], encoding="utf-8") as fh:
+        with open(args[0], encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return fail("input is not readable valid JSON")
@@ -108,7 +113,8 @@ def main():
         sec_obj = data.get(section)
         # Allow a section that timed out or was skipped under a tight budget.
         if (
-            isinstance(sec_obj, dict)
+            allow_skipped
+            and isinstance(sec_obj, dict)
             and sec_obj == {"error": True}
             and isinstance(errors, dict)
             and section in errors
@@ -120,6 +126,13 @@ def main():
             return fail(f"missing key: {section}.{key}")
         if not check_type(sec_obj[key], kind):
             return fail(f"wrong type for key: {section}.{key}")
+
+    if not allow_skipped and errors:
+        return fail("probe.errors is not empty")
+
+    opts = data["disk"].get("root_mount_options")
+    if isinstance(opts, str) and "/" in opts:
+        return fail("disk.root_mount_options holds a path")
 
     return 0
 

@@ -36,7 +36,7 @@ skip() {
 
 # Validate one output directory: one JSON file, check_json.py exit 0, no leaked token.
 verify_output() {
-  local name=$1 out=$2 json="" count f
+  local name=$1 out=$2 allow=${3:-} json="" count f
   for f in "$out"/runner-probe-*.json; do
     [ -f "$f" ] || continue
     if [ -n "$json" ]; then
@@ -54,7 +54,7 @@ verify_output() {
     return 1
   fi
   local msg
-  if ! msg=$(python3 "$CHECK" "$json" 2>&1); then
+  if ! msg=$(python3 "$CHECK" ${allow:+"$allow"} "$json" 2>&1); then
     fail "$name" "check_json.py failed: $msg"
     return 1
   fi
@@ -138,7 +138,7 @@ run_case_c() {
     fail "$name" "probe.sh exited non-zero"
     return
   fi
-  if verify_output "$name" "$out"; then
+  if verify_output "$name" "$out" --allow-skipped; then
     pass "$name"
   fi
 }
@@ -165,6 +165,14 @@ run_case_d() {
     alpine:3.22 sh -c 'apk add --no-cache bash >/dev/null && bash /r/probe.sh --out /out --label test-d --no-disk-test --no-net' \
     >"$out/probe.log" 2>&1; then
     fail "$name" "docker run failed"
+    return
+  fi
+  # The root mount options must hold no path (overlay lowerdir and similar).
+  if ! python3 -I -c 'import glob,json,sys
+d=json.load(open(glob.glob(sys.argv[1]+"/runner-probe-*.json")[0]))
+v=d["disk"].get("root_mount_options") or ""
+sys.exit(1 if "/" in v or "lowerdir" in v else 0)' "$out"; then
+    fail "$name" "disk.root_mount_options holds a path"
     return
   fi
   if verify_output "$name" "$out"; then

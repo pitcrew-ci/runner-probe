@@ -509,6 +509,9 @@ s_disk() {
   elif [ "$OS_KIND" = macos ]; then
     root_opts=$(mount 2>/dev/null | sed -n 's|^.* on / (\(.*\))$|\1|p' | head -n 1)
   fi
+  # Drop every option whose value holds a path (lowerdir, upperdir, workdir).
+  # A path can name the host user or the host storage.
+  root_opts=$(printf '%s' "$root_opts" | awk -F, '{r=""; for(i=1;i<=NF;i++){if($i ~ /\//) continue; r=r (r==""?"":",") $i} print substr(r,1,300)}')
   fs root_mount_options "$root_opts"
   obj
 }

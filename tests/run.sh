@@ -7,6 +7,8 @@
 #   sh tests/run.sh
 #   PROBE_SH=/bin/dash sh tests/run.sh
 #   PROBE_SH=/bin/bash dash tests/run.sh
+# "local" is not in POSIX but dash, ash and bash have it (SC3043).
+# shellcheck disable=SC3043
 set -u
 
 # The shell under test, as an absolute path. The probe sections use it too.

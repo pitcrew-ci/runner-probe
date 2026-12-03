@@ -1,0 +1,87 @@
+name: runner-probe
+description: >-
+  Record the defaults and the hardware of the runner in one JSON file and a
+  job summary. The action needs no secrets and sends no data. The output
+  goes to a workflow artifact only.
+inputs:
+  label:
+    description: The runs-on label of the job. The file name and the table use it.
+    default: ''
+  platform:
+    description: A short name of the runner platform, for example "github".
+    default: ''
+  disk-test:
+    description: Run the short dd (and fio, when present) disk test.
+    default: 'true'
+  disk-test-mb:
+    description: The size of the disk test file in MiB (at most 2048).
+    default: '256'
+  net-checks:
+    description: Measure the latency to github.com, ghcr.io, registry.npmjs.org and pypi.org.
+    default: 'true'
+  egress-geo:
+    description: >-
+      Read the egress country and the Cloudflare location from the
+      Cloudflare trace page. The IP address does not go to the output.
+    default: 'false'
+  cache-info:
+    description: >-
+      Read the cache service variables in a node step. Only "set"/"unset"
+      and the host names go to the output, never the token.
+    default: 'true'
+  budget-seconds:
+    description: The time limit of the whole probe.
+    default: '420'
+  artifact:
+    description: Upload the JSON file and the summary as a workflow artifact.
+    default: 'true'
+  retention-days:
+    description: The retention of the artifact.
+    default: '30'
+outputs:
+  json:
+    description: The path of the JSON file.
+    value: ${{ steps.probe.outputs.json }}
+  slug:
+    description: The name part of the file and the artifact.
+    value: ${{ steps.probe.outputs.slug }}
+runs:
+  using: composite
+  steps:
+    # The cache service variables are only in the environment of a node
+    # action, not in a run step. This step gives out the host names only.
+    - id: cache
+      if: inputs.cache-info == 'true'
+      continue-on-error: true
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          const host = (n) => {
+            try { return process.env[n] ? new URL(process.env[n]).host : 'unset'; } catch (e) { return 'set'; }
+          };
+          const names = ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL', 'ACTIONS_RUNTIME_URL'];
+          const parts = names.map((n) => `${n}=${host(n)}`);
+          parts.push(`ACTIONS_CACHE_SERVICE_V2=${process.env.ACTIONS_CACHE_SERVICE_V2 ? 'set' : 'unset'}`);
+          parts.push(`ACTIONS_RUNTIME_TOKEN=${process.env.ACTIONS_RUNTIME_TOKEN ? 'set' : 'unset'}`);
+          core.setOutput('info', parts.join(' '));
+    - id: probe
+      shell: bash
+      env:
+        PROBE_LABEL: ${{ inputs.label }}
+        PROBE_PLATFORM: ${{ inputs.platform }}
+        PROBE_DISK_TEST: ${{ inputs.disk-test == 'true' && '1' || '0' }}
+        PROBE_DISK_MB: ${{ inputs.disk-test-mb }}
+        PROBE_NET: ${{ inputs.net-checks == 'true' && '1' || '0' }}
+        PROBE_EGRESS_GEO: ${{ inputs.egress-geo == 'true' && '1' || '0' }}
+        PROBE_CACHE_INFO: ${{ steps.cache.outputs.info }}
+        PROBE_BUDGET: ${{ inputs.budget-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/probe.sh" --out "$RUNNER_TEMP/runner-probe" --budget "$PROBE_BUDGET"
+    - if: inputs.artifact == 'true' && steps.probe.outputs.json != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: runner-probe-${{ steps.probe.outputs.slug }}
+        path: |
+          ${{ steps.probe.outputs.json }}
+          ${{ steps.probe.outputs.summary }}
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: warn

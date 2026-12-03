@@ -122,6 +122,11 @@ jobs:
           net-checks: 'false'
           artifact: 'true'
           retention-days: '7'
+      - name: Show the JSON error
+        if: always()
+        env:
+          PROBE_JSON: ${{ steps.probe.outputs.json }}
+        run: python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$PROBE_JSON" || python3 -c 'import sys; b=open(sys.argv[1],"rb").read(); print(len(b)); print(b[:300]); print(b[-700:])' "$PROBE_JSON"
       - name: Check action JSON output
         env:
           PROBE_JSON: ${{ steps.probe.outputs.json }}

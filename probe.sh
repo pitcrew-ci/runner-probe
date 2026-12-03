@@ -135,7 +135,11 @@ kv() { sed -n "s/^$2[[:space:]]*[:=][[:space:]]*//p" "$1" 2>/dev/null | head -n 
 # q STRING [MAX]: a JSON string. It keeps printable ASCII only.
 q() {
   local s e max=${2:-512}
-  s=$(printf '%s' "$1" | LC_ALL=C tr -cd '\11\12\15\40-\176')
+  case $1 in
+    # Safe characters only: no filter, no process.
+    *[!A-Za-z0-9._/:=,@%+' '-]*) s=$(printf '%s' "$1" | LC_ALL=C tr -cd '\11\12\15\40-\176') ;;
+    *) s=$1 ;;
+  esac
   case $s in
     *[!A-Za-z0-9._/:=,@%+' '-]*)
       # Slow path: escape the backslash, the quote, tab, CR and newline.
@@ -198,13 +202,12 @@ mib() { case ${1:-} in ''|*[!0-9]*) echo "" ;; *) echo $(($1 / 1024)) ;; esac; }
 
 # sensitive NAME: exit 0 when the name of a variable can hold a secret.
 sensitive() {
-  local n
-  n=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
-  case $n in
-    PWD|OLDPWD) return 1 ;;
+  # The patterns hold both cases, so no process starts (a fork is slow on Windows).
+  case $1 in
+    [Pp][Ww][Dd]|[Oo][Ll][Dd][Pp][Ww][Dd]) return 1 ;;
   esac
-  case $n in
-    *TOKEN*|*SECRET*|*KEY*|*PASS*|*PWD*|*CRED*|*JIT*|*AUTH*|*COOKIE*|*PRIVATE*|*SESSION*|*SIGNATURE*|*CERT*|*SAS*|*CONN*STR*) return 0 ;;
+  case $1 in
+    *[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Kk][Ee][Yy]*|*[Pp][Aa][Ss][Ss]*|*[Pp][Ww][Dd]*|*[Cc][Rr][Ee][Dd]*|*[Jj][Ii][Tt]*|*[Aa][Uu][Tt][Hh]*|*[Cc][Oo][Oo][Kk][Ii][Ee]*|*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]*|*[Ss][Ee][Ss][Ss][Ii][Oo][Nn]*|*[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]*|*[Cc][Ee][Rr][Tt]*|*[Ss][Aa][Ss]*|*[Cc][Oo][Nn][Nn]*[Ss][Tt][Rr]*) return 0 ;;
   esac
   return 1
 }
@@ -517,7 +520,7 @@ s_cgroup() {
 }
 
 s_disk() {
-  local p seen=" " items="" line dev type size used avail pct mnt save b n root_opts=""
+  local p seen=" " items="" line dev type size used avail pct mnt save b n root_opts="" sm am
   for p in / "${GITHUB_WORKSPACE:-}" "${RUNNER_TEMP:-}" "${RUNNER_TOOL_CACHE:-}" "${HOME:-}" /tmp /var/lib/docker /mnt; do
     if [ -z "$p" ] || [ ! -d "$p" ]; then continue; fi
     if [ "$OS_KIND" = linux ]; then
@@ -538,7 +541,8 @@ s_disk() {
     fs path "$p"; fs mount "$mnt"; fs device "$dev"; fs fstype "$type"
     fn size_mb "$(mib "$size")"; fn used_mb "$(mib "$used")"; fn avail_mb "$(mib "$avail")"; fs used_pct "$pct"
     items="${items:+$items,}$(obj)"; O=$save
-    sum "Disk $mnt" "$type, $(($(mib "$size") / 1024)) GiB, $(($(mib "$avail") / 1024)) GiB free ($p)"
+    sm=$(mib "$size"); am=$(mib "$avail")
+    sum "Disk $mnt" "$type, $((${sm:-0} / 1024)) GiB, $((${am:-0} / 1024)) GiB free ($p)"
   done
   fr filesystems "[$items]"
   if [ "$OS_KIND" = linux ]; then
@@ -778,7 +782,7 @@ s_net_latency() {
 }
 
 s_timing() {
-  local t0=${PROBE_T0_MS:-} jt0=${PROBE_JOB_T0_MS:-} wpid lpid ws ls bt
+  local t0=${PROBE_T0_MS:-} jt0=${PROBE_JOB_T0_MS:-} wpid lpid ws ls bt=""
   fn probe_start_ms "$t0"
   case $jt0 in *[!0-9]*|'') jt0="" ;; esac
   fn job_first_step_ms "$jt0"

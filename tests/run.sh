@@ -3,6 +3,10 @@
 # Run the runner-probe test cases.
 set -u
 
+# On GitHub, GITHUB_RUN_ATTEMPT adds "-aN" to the output file name. Case e
+# looks for a fixed file name. Remove the variable for all cases.
+unset GITHUB_RUN_ATTEMPT
+
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROBE="$REPO/probe.sh"
 CHECK="$REPO/tests/check_json.py"
@@ -84,8 +88,8 @@ make_restricted_bin() {
     dpkg-query du getconf grep head id ls lscpu lspci mkdir mktemp mv \
     nproc pgrep printf ps readlink resolvectl rm rpm sed sh sleep sort \
     sudo sync systemctl systemd-detect-virt tail timedatectl timeout tr \
-    true uname wc docker; do
-    for dir in /usr/bin /bin; do
+    true uname wc docker sysctl vm_stat; do
+    for dir in /usr/bin /bin /usr/sbin /sbin; do
       if [ -x "$dir/$tool" ]; then
         ln -sf "$dir/$tool" "$dst/$tool"
         break

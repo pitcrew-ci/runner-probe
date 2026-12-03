@@ -327,15 +327,15 @@ s_cpu() {
       sum "CPU steal (1 s)" "${steal%% *} %"
       ;;
     macos)
-      model=$(line1 sysctl -n machdep.cpu.brand_string)
+      model=$(sc machdep.cpu.brand_string)
       fs model "$model"
-      fn nproc "$(line1 sysctl -n hw.ncpu)"
-      fn physical "$(line1 sysctl -n hw.physicalcpu)"
-      fn logical "$(line1 sysctl -n hw.logicalcpu)"
-      fn perf_cores "$(line1 sysctl -n hw.perflevel0.physicalcpu)"
-      fn eff_cores "$(line1 sysctl -n hw.perflevel1.physicalcpu)"
-      fs flags "$(line1 sysctl -n machdep.cpu.features)" 4096
-      sum "CPU" "${model:-?}; $(line1 sysctl -n hw.ncpu) CPUs"
+      fn nproc "$(sc hw.ncpu)"
+      fn physical "$(sc hw.physicalcpu)"
+      fn logical "$(sc hw.logicalcpu)"
+      fn perf_cores "$(sc hw.perflevel0.physicalcpu)"
+      fn eff_cores "$(sc hw.perflevel1.physicalcpu)"
+      fs flags "$(sc machdep.cpu.features)" 4096
+      sum "CPU" "${model:-?}; $(sc hw.ncpu) CPUs"
       ;;
     windows)
       fs model "${PROCESSOR_IDENTIFIER:-}"
@@ -382,9 +382,10 @@ s_memory() {
       sum "Swap" "$(mib "$st") MiB"
       ;;
     macos)
-      mt=$(line1 sysctl -n hw.memsize)
+      mt=$(sc hw.memsize)
+      case $mt in *[!0-9]*) mt="" ;; esac
       [ -n "$mt" ] && fn total_mb $((mt / 1048576))
-      fs swapusage "$(line1 sysctl -n vm.swapusage)"
+      fs swapusage "$(sc vm.swapusage)"
       fs thp ""; fs thp_defrag ""; fn dirty_ratio ""; fn dirty_background_ratio ""
       fn dirty_expire_centisecs ""; fn dirty_writeback_centisecs ""
       [ -n "$mt" ] && sum "Memory" "$((mt / 1048576)) MiB total"
@@ -814,9 +815,9 @@ s_virt() {
     sum "Virtualization" "${v:-?}$( [ -n "${c:-}" ] && [ "$c" != none ] && echo ", container $c"); DMI $(rd /sys/class/dmi/id/sys_vendor) / $(rd /sys/class/dmi/id/product_name)"
     sum "/dev/kvm" "$( [ $kvm = 1 ] && echo present || echo absent)$( [ $kvmrw = 1 ] && echo ', read-write for the job user')"
   elif [ "$OS_KIND" = macos ]; then
-    fs hw_model "$(line1 sysctl -n hw.model)"
-    fs hv_vmm_present "$(line1 sysctl -n kern.hv_vmm_present)"
-    sum "Virtualization" "model $(line1 sysctl -n hw.model), VMM $(line1 sysctl -n kern.hv_vmm_present)"
+    fs hw_model "$(sc hw.model)"
+    fs hv_vmm_present "$(sc kern.hv_vmm_present)"
+    sum "Virtualization" "model $(sc hw.model), VMM $(sc kern.hv_vmm_present)"
   fi
   obj
 }

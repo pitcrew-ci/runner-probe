@@ -21,6 +21,7 @@ SECTIONS = (
     "network",
     "net_latency",
     "virt",
+    "macos",
     "runner",
     "gpu",
     "containers",
@@ -30,6 +31,42 @@ SECTIONS = (
     "clock",
     "env",
     "probe",
+)
+
+# Keys of the macos section. The section is {} on other systems.
+MACOS_KEYS = (
+    "sip_status",
+    "spotlight_root",
+    "memory_pressure_level",
+    "page_size",
+    "pages_free",
+    "pages_active",
+    "pages_inactive",
+    "pages_wired",
+    "pages_compressed",
+    "pageins",
+    "pageouts",
+    "swapins",
+    "swapouts",
+    "mem_available_mb",
+    "rosetta_translated",
+    "rosetta_installed",
+    "root_fs_personality",
+    "root_solid_state",
+    "root_virtual",
+    "root_block_size",
+    "root_encrypted",
+    "ram_disks",
+    "softwareupdate_auto_check",
+    "timemachine_auto_backup",
+    "brew_prefix_kind",
+    "brew_version",
+    "xcode_version",
+    "hw_model",
+    "perflevel0_cpus",
+    "perflevel1_cpus",
+    "cachelinesize",
+    "l2cachesize",
 )
 
 # Required doctor keys: (section, key, type_name). Value may be null.
@@ -71,6 +108,28 @@ def check_type(val, kind):
     if kind == "str_list":
         return isinstance(val, list) and all(isinstance(x, str) for x in val)
     return False
+
+
+def check_macos(data, allow_skipped, errors):
+    """Return an error text for the macos section, or None."""
+    sec = data.get("macos")
+    meta = data.get("meta")
+    kind = meta.get("os_kind") if isinstance(meta, dict) else None
+    if allow_skipped and sec == {"error": True} and isinstance(errors, dict) and "macos" in errors:
+        return None
+    if kind != "macos":
+        return None if sec == {} else "macos section is not empty on a system that is not macOS"
+    if not isinstance(sec, dict):
+        return "macos section is not an object"
+    for key in MACOS_KEYS:
+        if key not in sec:
+            return f"missing key: macos.{key}"
+    for key in ("sip_status", "spotlight_root"):
+        if sec[key] not in ("enabled", "disabled", "unknown"):
+            return f"unexpected value: macos.{key}"
+    if sec["brew_prefix_kind"] not in ("opt_homebrew", "usr_local", "other", "none"):
+        return "unexpected value: macos.brew_prefix_kind"
+    return None
 
 
 def main():
@@ -129,6 +188,10 @@ def main():
 
     if not allow_skipped and errors:
         return fail("probe.errors is not empty")
+
+    msg = check_macos(data, allow_skipped, errors)
+    if msg:
+        return fail(msg)
 
     opts = data["disk"].get("root_mount_options")
     if isinstance(opts, str) and "/" in opts:

@@ -19,18 +19,25 @@ jobs:
         with:
           persist-credentials: false
       - name: Run shellcheck
-        run: shellcheck probe.sh tests/run.sh
+        run: shellcheck -s sh probe.sh tests/run.sh
       - name: Check Python syntax
         run: python3 -m py_compile compare.py tests/check_json.py
 
+  # The probe tests with one shell for each entry. The shell runs the test
+  # script and the probe. The shells: dash, bash 5 and the macOS /bin/sh
+  # (bash 3.2 in POSIX mode). The entry "bash 3.2" is the macOS /bin/bash.
   test:
-    name: test (${{ matrix.runner }})
+    name: test (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          - ubuntu-24.04
-          - ubuntu-24.04-arm
+        include:
+          - { name: 'dash, ubuntu-24.04', runner: ubuntu-24.04, sh: /usr/bin/dash }
+          - { name: 'dash, ubuntu-24.04-arm', runner: ubuntu-24.04-arm, sh: /usr/bin/dash }
+          - { name: 'bash 5, ubuntu-24.04', runner: ubuntu-24.04, sh: /bin/bash }
+          - { name: 'sh, macos-15', runner: macos-15, sh: /bin/sh }
+          - { name: 'sh, macos-15-intel', runner: macos-15-intel, sh: /bin/sh }
+          - { name: 'bash 3.2, macos-15', runner: macos-15, sh: /bin/bash }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -38,27 +45,42 @@ jobs:
         with:
           persist-credentials: false
       - name: Run tests
-        run: bash tests/run.sh
+        env:
+          SH: ${{ matrix.sh }}
+        run: |
+          "$SH" --version | head -n 1 || true
+          PROBE_SH="$SH" "$SH" tests/run.sh
+      - name: Show the macos section
+        if: runner.os == 'macOS'
+        env:
+          SH: ${{ matrix.sh }}
+        run: |
+          mkdir -p build/ci
+          PROBE_SH="$SH" "$SH" probe.sh --out build/ci --label ci-macos --no-disk-test --no-net
+          python3 -I -c 'import glob,json; d=json.load(open(glob.glob("build/ci/runner-probe-*.json")[0])); print(json.dumps(d["macos"], indent=1, sort_keys=True)); print(d["probe"]["errors"])'
 
-  # The probe on Alpine (musl, busybox). The probe needs bash. The tests need
-  # python3. The runner supports JavaScript actions in an Alpine container on
-  # x64 only, so the arm64 check uses docker run on the host (job alpine-docker).
+  # The probe on Alpine (musl, busybox ash). The image has no bash and the job
+  # installs none. The tests need python3. The runner supports JavaScript
+  # actions in an Alpine container on x64 only, so the arm64 check uses
+  # docker run on the host (job alpine-docker).
   alpine-container:
-    name: alpine container (x64)
+    name: alpine container (x64, no bash)
     runs-on: ubuntu-24.04
     container: alpine:3.22
     timeout-minutes: 15
     steps:
-      - name: Install bash and python3
-        run: apk add --no-cache bash python3
+      - name: Install python3 and check that bash is absent
+        run: |
+          apk add --no-cache python3
+          if command -v bash; then exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run tests
-        run: bash tests/run.sh
+      - name: Run tests with busybox ash
+        run: PROBE_SH=/bin/sh sh tests/run.sh
 
   alpine-docker:
-    name: alpine docker (${{ matrix.runner }})
+    name: alpine docker (${{ matrix.runner }}, no bash)
     strategy:
       fail-fast: false
       matrix:
@@ -74,11 +96,18 @@ jobs:
       - name: Run tests in alpine:3.22
         run: |
           docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh -c \
-            'apk add --no-cache bash python3 >/dev/null && cp -r /src /r && cd /r && bash tests/run.sh'
+            'apk add --no-cache python3 >/dev/null && { command -v bash && exit 1; true; } && cp -r /src /r && cd /r && PROBE_SH=/bin/sh sh tests/run.sh'
 
   action:
-    name: local action
-    runs-on: ubuntu-24.04
+    name: local action (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-24.04
+          - macos-15
+          - windows-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,13 +116,15 @@ jobs:
       - id: probe
         uses: ./
         with:
-          label: ci-action
+          label: ci-action-${{ matrix.runner }}
           platform: github
           disk-test: 'false'
           net-checks: 'false'
           artifact: 'true'
           retention-days: '7'
       - name: Check action JSON output
+        # The default shell on Windows is PowerShell. Use bash for this check.
+        shell: bash
         env:
           PROBE_JSON: ${{ steps.probe.outputs.json }}
         run: python3 tests/check_json.py "$PROBE_JSON"

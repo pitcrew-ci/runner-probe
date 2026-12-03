@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # probe.sh: record the defaults and the hardware of a CI runner.
 #
@@ -26,21 +26,36 @@
 # - A final pass replaces token patterns and the values of sensitive
 #   variables with "[redacted]".
 #
-# The script needs bash 3.2 or later and POSIX tools. It uses python3 or
-# jq when one is present (JSON check, fio results). It runs on Linux. On
-# macOS and Windows (Git Bash) it collects a smaller set.
+# The script needs a POSIX sh and POSIX tools. It runs under dash, busybox
+# ash, bash (also 3.2) and the macOS /bin/sh. It needs no bash. It uses
+# python3 or jq when one is present (JSON check, fio results). It runs on
+# Linux. On macOS and Windows (Git Bash) it collects a smaller set.
 
 # The sections run through "--section NAME" (SC2317). Many lists split
 # on white space on purpose (SC2086, SC2046). The probe counts files with
 # ls, because the names are not used (SC2012).
-# shellcheck disable=SC2317,SC2086,SC2046,SC2012,SC1091
+# "local" and "ulimit" are not in POSIX. dash, busybox ash, bash and the macOS
+# sh all have them, so the blanket disable of SC3043 and SC3045 is on purpose.
+# One difference: in dash, "local x" without a value keeps the outer value. So
+# a function must set each local variable before it reads it. A test with a
+# sentinel value for each bare "local x" found no read before a set.
+# shellcheck disable=SC2317,SC2086,SC2046,SC2012,SC1091,SC3043,SC3045
 set -u
 PROBE_SCHEMA="pitcrew.runner-probe/v1"
-PROBE_VERSION=1
-SELF="${BASH_SOURCE[0]}"
+PROBE_VERSION=2
+SELF="$0"
 case $SELF in /*) ;; *) SELF="$(cd "$(dirname "$SELF")" && pwd)/$(basename "$SELF")" ;; esac
+# The shell that runs the sections. A section is a child process. It uses
+# the shell of the parent: PROBE_SH, else bash when bash runs the script,
+# else the first sh in PATH.
+if [ -z "${PROBE_SH:-}" ]; then
+  if [ -n "${BASH:-}" ]; then PROBE_SH=$BASH; else PROBE_SH=$(command -v sh 2>/dev/null || echo /bin/sh); fi
+fi
 
 # ---------- Helpers ----------
+
+PROBE_TAB=$(printf '\t')
+PROBE_CR=$(printf '\r')
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -70,19 +85,42 @@ to() {
 
 # now_ms: the Unix time in milliseconds.
 now_ms() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then
-    local t=${EPOCHREALTIME//[.,]/}
-    echo $((t / 1000))
-    return
-  fi
-  local t
-  t=$(date +%s%3N 2>/dev/null)
+  local t="" bt up
+  # BSD date has no %N. On macOS go straight to perl.
+  [ "$OS_KIND" = macos ] || t=$(date +%s%3N 2>/dev/null)
   case $t in
     *[!0-9]*|'') ;;
     *) if [ ${#t} -ge 13 ]; then echo "$t"; return; fi ;;
   esac
   if have perl; then perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; return; fi
+  # Linux with no GNU date and no perl (Alpine): the boot time of /proc/stat
+  # plus /proc/uptime. The resolution is 10 ms. It is the same value source
+  # in all processes of the probe.
+  if [ "$OS_KIND" = linux ] && [ -r /proc/uptime ]; then
+    bt=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
+    up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | tr -d .)
+    case $bt$up in
+      ''|*[!0-9]*) ;;
+      *)
+        # Remove the leading zeros: 08 is not a valid number in $(( )).
+        while :; do case $up in 0?*) up=${up#0} ;; *) break ;; esac; done
+        echo $((bt * 1000 + up * 10)); return ;;
+    esac
+  fi
   echo $(($(date +%s) * 1000))
+}
+
+# clock_res: the resolution of now_ms in ms (1, 10 or 1000).
+clock_res() {
+  local t=""
+  [ "$OS_KIND" = macos ] || t=$(date +%s%3N 2>/dev/null)
+  case $t in
+    *[!0-9]*|'') ;;
+    *) if [ ${#t} -ge 13 ]; then echo 1; return; fi ;;
+  esac
+  if have perl; then echo 1; return; fi
+  if [ "$OS_KIND" = linux ] && [ -r /proc/uptime ] && [ -r /proc/stat ]; then echo 10; return; fi
+  echo 1000
 }
 
 # rd FILE: the first line of a file, or nothing.
@@ -96,15 +134,22 @@ kv() { sed -n "s/^$2[[:space:]]*[:=][[:space:]]*//p" "$1" 2>/dev/null | head -n 
 
 # q STRING [MAX]: a JSON string. It keeps printable ASCII only.
 q() {
-  local s
-  s=$(printf '%s' "$1" | LC_ALL=C tr -cd '\11\12\15\40-\176')
-  s=${s:0:${2:-512}}
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  s=${s//$'\n'/\\n}
-  s=${s//$'\t'/\\t}
-  s=${s//$'\r'/\\r}
-  printf '"%s"' "$s"
+  local s e max=${2:-512}
+  case $1 in
+    # Safe characters only: no filter, no process.
+    *[!A-Za-z0-9._/:=,@%+' '-]*) s=$(printf '%s' "$1" | LC_ALL=C tr -cd '\11\12\15\40-\176') ;;
+    *) s=$1 ;;
+  esac
+  case $s in
+    *[!A-Za-z0-9._/:=,@%+' '-]*)
+      # Slow path: escape the backslash, the quote, tab, CR and newline.
+      # The "." at the end keeps a trailing newline through the sed pipe.
+      e=$(printf "%.${max}s." "$s" | sed -e ':a' -e '$!{N;ba' -e '}' \
+        -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$PROBE_TAB/\\\\t/g" -e "s/$PROBE_CR/\\\\r/g" -e 's/\n/\\n/g')
+      printf '"%s"' "${e%.}"
+      ;;
+    *) printf "\"%.${max}s\"" "$s" ;;
+  esac
 }
 
 # The object builder. O holds the fields of the current object.
@@ -115,12 +160,23 @@ fs() { if [ -n "${2:-}" ]; then add "$1" "$(q "$2" "${3:-512}")"; else add "$1" 
 # fn KEY VALUE: a number field; a value that is not a number gives null.
 fn() {
   local v=${2:-}
-  if [[ $v =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
-    while [[ $v == 0[0-9]* ]]; do v=${v#0}; done
+  if is_num "$v"; then
+    while :; do
+      case $v in 0[0-9]*) v=${v#0} ;; *) break ;; esac
+    done
     add "$1" "$v"
   else
     add "$1" null
   fi
+}
+# is_num TEXT: exit 0 for an integer or a decimal number (optional minus sign).
+is_num() {
+  local w=${1#-} i f
+  case $w in ''|.*|*.|*[!0-9.]*) return 1 ;; esac
+  i=${w%%.*}
+  case $w in *.*) f=${w#*.} ;; *) f=0 ;; esac
+  case $i$f in *[!0-9]*) return 1 ;; esac
+  return 0
 }
 # fb KEY 0|1: a boolean field.
 fb() { if [ "${2:-0}" = 1 ]; then add "$1" true; else add "$1" false; fi; }
@@ -146,13 +202,12 @@ mib() { case ${1:-} in ''|*[!0-9]*) echo "" ;; *) echo $(($1 / 1024)) ;; esac; }
 
 # sensitive NAME: exit 0 when the name of a variable can hold a secret.
 sensitive() {
-  local n
-  n=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
-  case $n in
-    PWD|OLDPWD) return 1 ;;
+  # The patterns hold both cases, so no process starts (a fork is slow on Windows).
+  case $1 in
+    [Pp][Ww][Dd]|[Oo][Ll][Dd][Pp][Ww][Dd]) return 1 ;;
   esac
-  case $n in
-    *TOKEN*|*SECRET*|*KEY*|*PASS*|*PWD*|*CRED*|*JIT*|*AUTH*|*COOKIE*|*PRIVATE*|*SESSION*|*SIGNATURE*|*CERT*|*SAS*|*CONN*STR*) return 0 ;;
+  case $1 in
+    *[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Kk][Ee][Yy]*|*[Pp][Aa][Ss][Ss]*|*[Pp][Ww][Dd]*|*[Cc][Rr][Ee][Dd]*|*[Jj][Ii][Tt]*|*[Aa][Uu][Tt][Hh]*|*[Cc][Oo][Oo][Kk][Ii][Ee]*|*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]*|*[Ss][Ee][Ss][Ss][Ii][Oo][Nn]*|*[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]*|*[Cc][Ee][Rr][Tt]*|*[Ss][Aa][Ss]*|*[Cc][Oo][Nn][Nn]*[Ss][Tt][Rr]*) return 0 ;;
   esac
   return 1
 }
@@ -212,13 +267,14 @@ s_meta() {
   fs job "${GITHUB_JOB:-}"
   fn check_run_id "${PROBE_CHECK_RUN_ID:-}"
   fs os_kind "$OS_KIND"
-  fs bash_version "$BASH_VERSION"
+  fs bash_version "${BASH_VERSION:-}"
   fs timeout_tool "$TO_KIND"
   fb python3 "$(have python3 && echo 1)"
   fb jq "$(have jq && echo 1)"
   fb curl "$(have curl && echo 1)"
   fb disk_test "${PROBE_DISK_TEST:-0}"
   fn disk_test_mb "${PROBE_DISK_MB:-}"
+  fn clock_resolution_ms "${PROBE_CLOCK_RES:-}"
   fb net_checks "${PROBE_NET:-0}"
   fb egress_geo "${PROBE_EGRESS_GEO:-0}"
   obj
@@ -234,9 +290,9 @@ s_os() {
   fs timezone "$(date +%Z%z 2>/dev/null)"
   case $OS_KIND in
     linux)
-      fs id "$(. /etc/os-release 2>/dev/null; echo "${ID:-}")"
-      fs version_id "$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID:-}")"
-      fs pretty_name "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-}")"
+      fs id "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${ID:-}")"
+      fs version_id "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${VERSION_ID:-}")"
+      fs pretty_name "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${PRETTY_NAME:-}")"
       up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
       fn uptime_s "${up%%.*}"
       bt=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
@@ -244,7 +300,7 @@ s_os() {
       fs pid1 "$(rd /proc/1/comm)"
       fs loadavg "$(rd /proc/loadavg)"
       fn page_size "$(getconf PAGESIZE 2>/dev/null)"
-      sum "OS" "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}"), kernel $(uname -r) $(uname -m)"
+      sum "OS" "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${PRETTY_NAME:-?}"), kernel $(uname -r) $(uname -m)"
       sum "Uptime at probe start" "${up%%.*} s"
       ;;
     macos)
@@ -326,15 +382,15 @@ s_cpu() {
       sum "CPU steal (1 s)" "${steal%% *} %"
       ;;
     macos)
-      model=$(line1 sysctl -n machdep.cpu.brand_string)
+      model=$(sc machdep.cpu.brand_string)
       fs model "$model"
-      fn nproc "$(line1 sysctl -n hw.ncpu)"
-      fn physical "$(line1 sysctl -n hw.physicalcpu)"
-      fn logical "$(line1 sysctl -n hw.logicalcpu)"
-      fn perf_cores "$(line1 sysctl -n hw.perflevel0.physicalcpu)"
-      fn eff_cores "$(line1 sysctl -n hw.perflevel1.physicalcpu)"
-      fs flags "$(line1 sysctl -n machdep.cpu.features)" 4096
-      sum "CPU" "${model:-?}; $(line1 sysctl -n hw.ncpu) CPUs"
+      fn nproc "$(sc hw.ncpu)"
+      fn physical "$(sc hw.physicalcpu)"
+      fn logical "$(sc hw.logicalcpu)"
+      fn perf_cores "$(sc hw.perflevel0.physicalcpu)"
+      fn eff_cores "$(sc hw.perflevel1.physicalcpu)"
+      fs flags "$(sc machdep.cpu.features)" 4096
+      sum "CPU" "${model:-?}; $(sc hw.ncpu) CPUs"
       ;;
     windows)
       fs model "${PROCESSOR_IDENTIFIER:-}"
@@ -381,9 +437,10 @@ s_memory() {
       sum "Swap" "$(mib "$st") MiB"
       ;;
     macos)
-      mt=$(line1 sysctl -n hw.memsize)
+      mt=$(sc hw.memsize)
+      case $mt in *[!0-9]*) mt="" ;; esac
       [ -n "$mt" ] && fn total_mb $((mt / 1048576))
-      fs swapusage "$(line1 sysctl -n vm.swapusage)"
+      fs swapusage "$(sc vm.swapusage)"
       fs thp ""; fs thp_defrag ""; fn dirty_ratio ""; fn dirty_background_ratio ""
       fn dirty_expire_centisecs ""; fn dirty_writeback_centisecs ""
       [ -n "$mt" ] && sum "Memory" "$((mt / 1048576)) MiB total"
@@ -463,7 +520,7 @@ s_cgroup() {
 }
 
 s_disk() {
-  local p seen=" " items="" line dev type size used avail pct mnt save b n root_opts=""
+  local p seen=" " items="" line dev type size used avail pct mnt save b n root_opts="" sm am
   for p in / "${GITHUB_WORKSPACE:-}" "${RUNNER_TEMP:-}" "${RUNNER_TOOL_CACHE:-}" "${HOME:-}" /tmp /var/lib/docker /mnt; do
     if [ -z "$p" ] || [ ! -d "$p" ]; then continue; fi
     if [ "$OS_KIND" = linux ]; then
@@ -484,7 +541,8 @@ s_disk() {
     fs path "$p"; fs mount "$mnt"; fs device "$dev"; fs fstype "$type"
     fn size_mb "$(mib "$size")"; fn used_mb "$(mib "$used")"; fn avail_mb "$(mib "$avail")"; fs used_pct "$pct"
     items="${items:+$items,}$(obj)"; O=$save
-    sum "Disk $mnt" "$type, $(($(mib "$size") / 1024)) GiB, $(($(mib "$avail") / 1024)) GiB free ($p)"
+    sm=$(mib "$size"); am=$(mib "$avail")
+    sum "Disk $mnt" "$type, $((${sm:-0} / 1024)) GiB, $((${am:-0} / 1024)) GiB free ($p)"
   done
   fr filesystems "[$items]"
   if [ "$OS_KIND" = linux ]; then
@@ -532,9 +590,10 @@ print(int(d["read"]["iops"]), int(d["write"]["iops"]), int(d["read"]["bw"]), int
 
 s_disk_test() {
   [ "${PROBE_DISK_TEST:-0}" = 1 ] || { fs skipped "disabled"; obj; return; }
-  local dir=${PROBE_DISK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}} mb=${PROBE_DISK_MB:-256} f t0 t1 ms mode r
+  local dir=${PROBE_DISK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}} mb=${PROBE_DISK_MB:-256} t0 t1 ms mode r
   local gnu=0
   dd --version >/dev/null 2>&1 && gnu=1
+  # f is global: the EXIT trap runs after the function returns (dash).
   f="$dir/runner-probe-dd.$$"
   trap 'rm -f "$f" "$f.fio"* 2>/dev/null' EXIT
   fs dir "$dir"
@@ -558,8 +617,15 @@ s_disk_test() {
   fi
   if [ -n "$mode" ]; then
     ms=$((t1 - t0)); [ $ms -gt 0 ] || ms=1
-    fs write_mode "$mode"; fn write_ms "$ms"; fn write_mibps $((mb * 1000 / ms))
-    r=$((mb * 1000 / ms))
+    fs write_mode "$mode"; fn write_ms "$ms"
+    # With a 1 s clock a rate is false. Give null.
+    r=n/a
+    if [ "${PROBE_CLOCK_RES:-1}" -lt 1000 ]; then
+      r=$((mb * 1000 / ms))
+      fn write_mibps "$r"
+    else
+      fn write_mibps ""
+    fi
     mode=""
     if [ $gnu = 1 ]; then
       t0=$(now_ms)
@@ -571,8 +637,14 @@ s_disk_test() {
     fi
     if [ -n "$mode" ]; then
       ms=$((t1 - t0)); [ $ms -gt 0 ] || ms=1
-      fs read_mode "$mode"; fn read_ms "$ms"; fn read_mibps $((mb * 1000 / ms))
-      sum "Disk test ($dir)" "write $r MiB/s, read $((mb * 1000 / ms)) MiB/s ($mode), $mb MiB"
+      fs read_mode "$mode"; fn read_ms "$ms"
+      if [ "${PROBE_CLOCK_RES:-1}" -lt 1000 ]; then
+        fn read_mibps $((mb * 1000 / ms))
+        sum "Disk test ($dir)" "write $r MiB/s, read $((mb * 1000 / ms)) MiB/s ($mode), $mb MiB"
+      else
+        fn read_mibps ""
+        sum "Disk test ($dir)" "rates n/a (the clock has 1 s resolution), $mb MiB, $mode"
+      fi
     fi
   else
     fs error "dd write failed"
@@ -710,7 +782,7 @@ s_net_latency() {
 }
 
 s_timing() {
-  local t0=${PROBE_T0_MS:-} jt0=${PROBE_JOB_T0_MS:-} wpid lpid ws ls bt
+  local t0=${PROBE_T0_MS:-} jt0=${PROBE_JOB_T0_MS:-} wpid lpid ws ls bt=""
   fn probe_start_ms "$t0"
   case $jt0 in *[!0-9]*|'') jt0="" ;; esac
   fn job_first_step_ms "$jt0"
@@ -737,7 +809,7 @@ s_timing() {
 }
 
 s_runner() {
-  local root ver wl rl wd n others acts tmpn sudo
+  local root ver wl rl wd n others acts tmpn sudo nproc_lim
   fs user "$(id -un 2>/dev/null)"
   fn uid "$(id -u 2>/dev/null)"
   fs groups "$(id -Gn 2>/dev/null)"
@@ -745,7 +817,10 @@ s_runner() {
   fs shell "${SHELL:-}"
   fs umask "$(umask)"
   fs ulimit_nofile "$(ulimit -n 2>/dev/null)"
-  fs ulimit_nproc "$(ulimit -u 2>/dev/null)"
+  # dash has no "ulimit -u". Linux gives the same soft limit in /proc.
+  nproc_lim=$(ulimit -u 2>/dev/null)
+  [ -n "$nproc_lim" ] || nproc_lim=$(awk '/^Max processes/{print $3}' /proc/self/limits 2>/dev/null)
+  fs ulimit_nproc "$nproc_lim"
   fs ulimit_stack_kb "$(ulimit -s 2>/dev/null)"
   # sudo -n never asks for a password. It only runs "true".
   if [ "$(id -u 2>/dev/null)" = 0 ]; then sudo=root
@@ -813,10 +888,107 @@ s_virt() {
     sum "Virtualization" "${v:-?}$( [ -n "${c:-}" ] && [ "$c" != none ] && echo ", container $c"); DMI $(rd /sys/class/dmi/id/sys_vendor) / $(rd /sys/class/dmi/id/product_name)"
     sum "/dev/kvm" "$( [ $kvm = 1 ] && echo present || echo absent)$( [ $kvmrw = 1 ] && echo ', read-write for the job user')"
   elif [ "$OS_KIND" = macos ]; then
-    fs hw_model "$(line1 sysctl -n hw.model)"
-    fs hv_vmm_present "$(line1 sysctl -n kern.hv_vmm_present)"
-    sum "Virtualization" "model $(line1 sysctl -n hw.model), VMM $(line1 sysctl -n kern.hv_vmm_present)"
+    fs hw_model "$(sc hw.model)"
+    fs hv_vmm_present "$(sc kern.hv_vmm_present)"
+    sum "Virtualization" "model $(sc hw.model), VMM $(sc kern.hv_vmm_present)"
   fi
+  obj
+}
+
+# sc KEY: the value of one sysctl key (5 s limit). No text on an error.
+sc() { to 5 sysctl -n "$1" 2>/dev/null </dev/null | head -n 1; }
+
+# en_dis TEXT: "enabled" or "disabled" when the text holds that word, else "unknown".
+en_dis() {
+  case $1 in
+    *[Ee]nabled*) echo enabled ;;
+    *[Dd]isabled*) echo disabled ;;
+    *) echo unknown ;;
+  esac
+}
+
+# yes_no TEXT: 1 for "Yes", 0 for "No", nothing for other text.
+yes_no() {
+  case $1 in
+    Yes*) echo 1 ;;
+    No*) echo 0 ;;
+  esac
+}
+
+# di_field TEXT NAME: the value of one "NAME: value" line of diskutil text.
+di_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2:[[:space:]]*//p" | head -n 1; }
+
+# The macOS section. It reads no host name, user name, volume name, UUID or
+# serial number. It never calls system_profiler, ioreg, scutil, hostname or id.
+s_macos() {
+  [ "$OS_KIND" = macos ] || { obj; return; }
+  local sip spot spotv vm pgsz free act inact wired comp pin pout sin sout avail
+  local di fsp ssd virt blk fv bp brew_kind
+  sip=$(to 5 csrutil status 2>/dev/null </dev/null | head -n 3)
+  fs sip_status "$(en_dis "$sip")"
+  spot=$(to 5 mdutil -s / 2>/dev/null </dev/null | grep -i 'indexing' | head -n 1)
+  case $spot in
+    *ndexing*isabled*) spotv=disabled ;;
+    *ndexing*nabled*) spotv=enabled ;;
+    *) spotv=unknown ;;
+  esac
+  fs spotlight_root "$spotv"
+  fn memory_pressure_level "$(sc kern.memorystatus_vm_pressure_level)"
+  pgsz=$(sc hw.pagesize)
+  fn page_size "$pgsz"
+  vm=$(to 5 vm_stat 2>/dev/null </dev/null | awk -F: '
+    { v = $2; gsub(/[^0-9]/, "", v); n[$1] = v }
+    function g(k) { return (n[k] == "" ? "-" : n[k]) }
+    END { printf "%s %s %s %s %s %s %s %s %s", g("Pages free"), g("Pages active"), g("Pages inactive"), g("Pages wired down"), g("Pages occupied by compressor"), g("Pageins"), g("Pageouts"), g("Swapins"), g("Swapouts") }')
+  # shellcheck disable=SC2086
+  set -- $vm
+  free=${1:-}; act=${2:-}; inact=${3:-}; wired=${4:-}; comp=${5:-}
+  pin=${6:-}; pout=${7:-}; sin=${8:-}; sout=${9:-}
+  fn pages_free "$free"; fn pages_active "$act"; fn pages_inactive "$inact"
+  fn pages_wired "$wired"; fn pages_compressed "$comp"
+  fn pageins "$pin"; fn pageouts "$pout"; fn swapins "$sin"; fn swapouts "$sout"
+  avail=""
+  case "$free$inact$pgsz" in
+    *[!0-9]*) ;;
+    *) if [ -n "$free" ] && [ -n "$inact" ] && [ -n "$pgsz" ]; then avail=$(( (free + inact) * pgsz / 1048576 )); fi ;;
+  esac
+  fn mem_available_mb "$avail"
+  fn rosetta_translated "$(sc sysctl.proc_translated)"
+  fb rosetta_installed "$( [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ] && echo 1)"
+  di=$(to 10 diskutil info / 2>/dev/null </dev/null)
+  fsp=$(di_field "$di" 'File System Personality')
+  ssd=$(yes_no "$(di_field "$di" 'Solid State')")
+  virt=$(yes_no "$(di_field "$di" 'Virtual')")
+  blk=$(di_field "$di" 'Device Block Size' | sed -n 's/^\([0-9][0-9]*\).*/\1/p')
+  fv=$(yes_no "$(di_field "$di" 'FileVault')")
+  fs root_fs_personality "$fsp" 64
+  fn root_solid_state "$ssd"
+  fn root_virtual "$virt"
+  fn root_block_size "$blk"
+  fn root_encrypted "$fv"
+  fn ram_disks "$(to 10 hdiutil info 2>/dev/null </dev/null | grep -c 'ram://')"
+  fn softwareupdate_auto_check "$(to 5 defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled 2>/dev/null </dev/null | head -n 1)"
+  fn timemachine_auto_backup "$(to 5 defaults read /Library/Preferences/com.apple.TimeMachine AutoBackup 2>/dev/null </dev/null | head -n 1)"
+  brew_kind=none
+  if have brew; then
+    bp=$(to 20 brew --prefix 2>/dev/null </dev/null | head -n 1)
+    case $bp in
+      /opt/homebrew) brew_kind=opt_homebrew ;;
+      /usr/local) brew_kind=usr_local ;;
+      *) brew_kind=other ;;
+    esac
+    fs brew_version "$(to 20 brew --version 2>/dev/null </dev/null | sed -n '/^Homebrew /{p;q;}' | cut -c1-60)"
+  else
+    fs brew_version ""
+  fi
+  fs brew_prefix_kind "$brew_kind"
+  fs xcode_version "$(to 15 xcodebuild -version 2>/dev/null </dev/null | sed -n '/^Xcode /{p;q;}' | cut -c1-60)" 60
+  fs hw_model "$(sc hw.model)" 64
+  fn perflevel0_cpus "$(sc hw.perflevel0.physicalcpu)"
+  fn perflevel1_cpus "$(sc hw.perflevel1.physicalcpu)"
+  fn cachelinesize "$(sc hw.cachelinesize)"
+  fn l2cachesize "$(sc hw.l2cachesize)"
+  sum "macOS" "SIP $(en_dis "$sip"), Spotlight on /: $spotv, memory available ${avail:-?} MiB"
   obj
 }
 
@@ -824,7 +996,8 @@ s_gpu() {
   local l n=0 nv
   if have lspci; then
     l=$(to 8 lspci 2>/dev/null | grep -i -E 'vga|3d controller|display|nvidia|amd/ati' | head -n 8)
-    fr pci "$(IFS=$'\n'; ja $l)"
+    fr pci "$(IFS='
+'; ja $l)"
   fi
   if have nvidia-smi; then
     nv=$(to 15 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -n 8)
@@ -990,6 +1163,12 @@ s_clock() {
   obj
 }
 
+# env_names: the names of the exported variables, one for each line, sorted.
+# awk reads them from ENVIRON, so a value with a new line does not matter.
+env_names() {
+  awk 'BEGIN { for (k in ENVIRON) print k }' </dev/null | LC_ALL=C sort | grep -E '^[A-Za-z_][A-Za-z0-9_]*$'
+}
+
 # allowed NAME VALUE: exit 0 when the value of a non-GITHUB_ variable can
 # go to the output.
 allowed() {
@@ -1005,9 +1184,9 @@ allowed() {
 
 s_env() {
   local n v gh="" other="" names="" sens="" url
-  for n in $(compgen -e | LC_ALL=C sort); do
+  for n in $(env_names); do
     case $n in PROBE_*|BASH_FUNC_*|_) continue ;; esac
-    v=${!n-}
+    eval "v=\${$n-}"
     names="${names:+$names,}$(q "$n" 120)"
     if sensitive "$n"; then
       sens="${sens:+$sens,}$(q "$n" 120)"
@@ -1024,16 +1203,16 @@ s_env() {
   fr allowed_values "{$other}"
   # The cache service: presence and host name only, never a token.
   for n in ACTIONS_CACHE_URL ACTIONS_RESULTS_URL ACTIONS_RUNTIME_URL ACTIONS_ID_TOKEN_REQUEST_URL; do
-    url=${!n-}
+    eval "url=\${$n-}"
     fb "${n}_set" "$( [ -n "$url" ] && echo 1)"
   done
   fs actions_info_from_node "${PROBE_CACHE_INFO:-}"
   sum "Cache service (node step)" "${PROBE_CACHE_INFO:-not collected}"
-  sum "Env names" "$(compgen -e | grep -c -v -E '^(PROBE_|BASH_FUNC_|_$)' | tr -d ' ') names, $(printf '%s' "$sens" | tr ',' '\n' | grep -c . | tr -d ' ') sensitive"
+  sum "Env names" "$(env_names | grep -c -v -E '^(PROBE_|BASH_FUNC_|_$)' | tr -d ' ') names, $(printf '%s' "$sens" | tr ',' '\n' | grep -c . | tr -d ' ') sensitive"
   obj
 }
 
-SECTIONS="meta:5 timing:10 os:30 cpu:20 memory:20 cgroup:10 disk:30 tmpfs:10 virt:15 runner:30 env:20 clock:10 network:30 gpu:30 containers:60 toolchains:180 toolcache:45 packages:30 net_latency:150 disk_test:150"
+SECTIONS="meta:5 timing:10 os:30 cpu:20 memory:20 cgroup:10 disk:30 tmpfs:10 virt:15 macos:30 runner:30 env:20 clock:10 network:30 gpu:30 containers:60 toolchains:180 toolcache:45 packages:30 net_latency:150 disk_test:150"
 
 # ---------- Main ----------
 
@@ -1041,7 +1220,7 @@ SECTIONS="meta:5 timing:10 os:30 cpu:20 memory:20 cgroup:10 disk:30 tmpfs:10 vir
 run_section() {
   local name=$1 lim=$2 part="$PROBE_WORK/part.$1" t0 t1 rc
   t0=$(now_ms)
-  to "$lim" "$BASH" "$SELF" --section "$name" > "$part" 2> "$PROBE_WORK/err.$name" </dev/null
+  to "$lim" "$PROBE_SH" "$SELF" --section "$name" > "$part" 2> "$PROBE_WORK/err.$name" </dev/null
   rc=$?
   t1=$(now_ms)
   TIMINGS="${TIMINGS:+$TIMINGS,}\"$name\":$((t1 - t0))"
@@ -1063,9 +1242,9 @@ valid_json() {
 # redact FILE: replace token patterns and the values of sensitive variables.
 redact() {
   local f=$1 n v tmp="$1.tmp"
-  for n in $(compgen -e); do
+  for n in $(env_names); do
     sensitive "$n" || continue
-    v=${!n-}
+    eval "v=\${$n-}"
     [ ${#v} -ge 8 ] || continue
     # A file path (for example SSH_AUTH_SOCK) is not a secret.
     case $v in /*) continue ;; esac
@@ -1094,7 +1273,7 @@ main() {
       --egress-geo) PROBE_EGRESS_GEO=1 ;;
       --budget) budget=$2; shift ;;
       --verbose) PROBE_VERBOSE=1 ;;
-      -h|--help) sed -n '3,31p' "$SELF"; exit 0 ;;
+      -h|--help) sed -n '3,32p' "$SELF"; exit 0 ;;
       *) echo "probe.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -1106,6 +1285,8 @@ main() {
   PROBE_WORK=$(mktemp -d "$out/.work.XXXXXX") || exit 0
   export PROBE_T0_MS PROBE_WORK PROBE_DISK_TEST PROBE_DISK_MB PROBE_NET PROBE_EGRESS_GEO
   export PROBE_LABEL="${PROBE_LABEL:-}" PROBE_PLATFORM="${PROBE_PLATFORM:-}"
+  PROBE_CLOCK_RES=$(clock_res)
+  export PROBE_CLOCK_RES
   TIMINGS="" ERRORS=""
   for spec in $SECTIONS; do
     name=${spec%%:*}; lim=${spec#*:}
@@ -1139,9 +1320,9 @@ main() {
 
   # The summary.
   sumf="$out/runner-probe-$slug.md"
-  local tab=$'\t'
+  local tab=$PROBE_TAB
   {
-    echo "### Runner probe: ${PROBE_PLATFORM:-} ${PROBE_LABEL:-$(uname -n)}"
+    printf '%s\n' "### Runner probe: ${PROBE_PLATFORM:-} ${PROBE_LABEL:-$(uname -n)}"
     echo
     echo "| Item | Value |"
     echo "| --- | --- |"
@@ -1150,17 +1331,17 @@ main() {
       [ -f "$PROBE_WORK/sum.$name" ] || continue
       sed "s/|/\\\\|/g; s/$tab/ | /; s/^/| /; s/\$/ |/" "$PROBE_WORK/sum.$name"
     done
-    echo "| Probe | $(($(now_ms) - total_t0)) ms, $(wc -c < "$f" | tr -d ' ') bytes of JSON, $nred redactions |"
-    [ -n "$ERRORS" ] && echo "| Section errors | $(printf '%s' "$ERRORS" | sed 's/|/\\|/g') |"
+    printf '%s\n' "| Probe | $(($(now_ms) - total_t0)) ms, $(wc -c < "$f" | tr -d ' ') bytes of JSON, $nred redactions |"
+    [ -n "$ERRORS" ] && printf '%s\n' "| Section errors | $(printf '%s' "$ERRORS" | sed 's/|/\\|/g') |"
   } > "$sumf"
   redact "$sumf"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$sumf" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    { echo "json=$f"; echo "summary=$sumf"; echo "slug=$slug"; } >> "$GITHUB_OUTPUT"
+    { printf '%s\n' "json=$f" "summary=$sumf" "slug=$slug"; } >> "$GITHUB_OUTPUT"
   fi
   rm -rf "$PROBE_WORK"
   if [ "${PROBE_VERBOSE:-0}" = 1 ]; then
-    echo "runner-probe: $f ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
+    printf '%s\n' "runner-probe: $f ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
   else
     echo "runner-probe: done ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
   fi

@@ -65,7 +65,7 @@ runs:
           parts.push(`ACTIONS_RUNTIME_TOKEN=${process.env.ACTIONS_RUNTIME_TOKEN ? 'set' : 'unset'}`);
           core.setOutput('info', parts.join(' '));
     - id: probe
-      shell: bash
+      shell: sh
       env:
         PROBE_LABEL: ${{ inputs.label }}
         PROBE_PLATFORM: ${{ inputs.platform }}
@@ -75,7 +75,7 @@ runs:
         PROBE_EGRESS_GEO: ${{ inputs.egress-geo == 'true' && '1' || '0' }}
         PROBE_CACHE_INFO: ${{ steps.cache.outputs.info }}
         PROBE_BUDGET: ${{ inputs.budget-seconds }}
-      run: bash "$GITHUB_ACTION_PATH/probe.sh" --out "$RUNNER_TEMP/runner-probe" --budget "$PROBE_BUDGET"
+      run: sh "$GITHUB_ACTION_PATH/probe.sh" --out "$RUNNER_TEMP/runner-probe" --budget "$PROBE_BUDGET"
     - if: inputs.artifact == 'true' && steps.probe.outputs.json != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

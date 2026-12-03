@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # probe.sh: record the defaults and the hardware of a CI runner.
 #
@@ -26,21 +26,32 @@
 # - A final pass replaces token patterns and the values of sensitive
 #   variables with "[redacted]".
 #
-# The script needs bash 3.2 or later and POSIX tools. It uses python3 or
-# jq when one is present (JSON check, fio results). It runs on Linux. On
-# macOS and Windows (Git Bash) it collects a smaller set.
+# The script needs a POSIX sh and POSIX tools. It runs under dash, busybox
+# ash, bash (also 3.2) and the macOS /bin/sh. It needs no bash. It uses
+# python3 or jq when one is present (JSON check, fio results). It runs on
+# Linux. On macOS and Windows (Git Bash) it collects a smaller set.
 
 # The sections run through "--section NAME" (SC2317). Many lists split
 # on white space on purpose (SC2086, SC2046). The probe counts files with
 # ls, because the names are not used (SC2012).
-# shellcheck disable=SC2317,SC2086,SC2046,SC2012,SC1091
+# "local" and "ulimit" are not in POSIX but dash, ash and bash have them (SC3043, SC3045).
+# shellcheck disable=SC2317,SC2086,SC2046,SC2012,SC1091,SC3043,SC3045
 set -u
 PROBE_SCHEMA="pitcrew.runner-probe/v1"
 PROBE_VERSION=2
-SELF="${BASH_SOURCE[0]}"
+SELF="$0"
 case $SELF in /*) ;; *) SELF="$(cd "$(dirname "$SELF")" && pwd)/$(basename "$SELF")" ;; esac
+# The shell that runs the sections. A section is a child process. It uses
+# the shell of the parent: PROBE_SH, else bash when bash runs the script,
+# else the first sh in PATH.
+if [ -z "${PROBE_SH:-}" ]; then
+  if [ -n "${BASH:-}" ]; then PROBE_SH=$BASH; else PROBE_SH=$(command -v sh 2>/dev/null || echo /bin/sh); fi
+fi
 
 # ---------- Helpers ----------
+
+PROBE_TAB=$(printf '\t')
+PROBE_CR=$(printf '\r')
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -70,11 +81,6 @@ to() {
 
 # now_ms: the Unix time in milliseconds.
 now_ms() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then
-    local t=${EPOCHREALTIME//[.,]/}
-    echo $((t / 1000))
-    return
-  fi
   local t=""
   # BSD date has no %N. On macOS go straight to perl.
   [ "$OS_KIND" = macos ] || t=$(date +%s%3N 2>/dev/null)
@@ -97,15 +103,18 @@ kv() { sed -n "s/^$2[[:space:]]*[:=][[:space:]]*//p" "$1" 2>/dev/null | head -n 
 
 # q STRING [MAX]: a JSON string. It keeps printable ASCII only.
 q() {
-  local s
+  local s e max=${2:-512}
   s=$(printf '%s' "$1" | LC_ALL=C tr -cd '\11\12\15\40-\176')
-  s=${s:0:${2:-512}}
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  s=${s//$'\n'/\\n}
-  s=${s//$'\t'/\\t}
-  s=${s//$'\r'/\\r}
-  printf '"%s"' "$s"
+  case $s in
+    *[!A-Za-z0-9._/:=,@%+' '-]*)
+      # Slow path: escape the backslash, the quote, tab, CR and newline.
+      # The "." at the end keeps a trailing newline through the sed pipe.
+      e=$(printf "%.${max}s." "$s" | sed -e ':a' -e '$!{N;ba' -e '}' \
+        -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$PROBE_TAB/\\\\t/g" -e "s/$PROBE_CR/\\\\r/g" -e 's/\n/\\n/g')
+      printf '"%s"' "${e%.}"
+      ;;
+    *) printf "\"%.${max}s\"" "$s" ;;
+  esac
 }
 
 # The object builder. O holds the fields of the current object.
@@ -116,12 +125,23 @@ fs() { if [ -n "${2:-}" ]; then add "$1" "$(q "$2" "${3:-512}")"; else add "$1" 
 # fn KEY VALUE: a number field; a value that is not a number gives null.
 fn() {
   local v=${2:-}
-  if [[ $v =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
-    while [[ $v == 0[0-9]* ]]; do v=${v#0}; done
+  if is_num "$v"; then
+    while :; do
+      case $v in 0[0-9]*) v=${v#0} ;; *) break ;; esac
+    done
     add "$1" "$v"
   else
     add "$1" null
   fi
+}
+# is_num TEXT: exit 0 for an integer or a decimal number (optional minus sign).
+is_num() {
+  local w=${1#-} i f
+  case $w in ''|.*|*.|*[!0-9.]*) return 1 ;; esac
+  i=${w%%.*}
+  case $w in *.*) f=${w#*.} ;; *) f=0 ;; esac
+  case $i$f in *[!0-9]*) return 1 ;; esac
+  return 0
 }
 # fb KEY 0|1: a boolean field.
 fb() { if [ "${2:-0}" = 1 ]; then add "$1" true; else add "$1" false; fi; }
@@ -213,7 +233,7 @@ s_meta() {
   fs job "${GITHUB_JOB:-}"
   fn check_run_id "${PROBE_CHECK_RUN_ID:-}"
   fs os_kind "$OS_KIND"
-  fs bash_version "$BASH_VERSION"
+  fs bash_version "${BASH_VERSION:-}"
   fs timeout_tool "$TO_KIND"
   fb python3 "$(have python3 && echo 1)"
   fb jq "$(have jq && echo 1)"
@@ -235,9 +255,9 @@ s_os() {
   fs timezone "$(date +%Z%z 2>/dev/null)"
   case $OS_KIND in
     linux)
-      fs id "$(. /etc/os-release 2>/dev/null; echo "${ID:-}")"
-      fs version_id "$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID:-}")"
-      fs pretty_name "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-}")"
+      fs id "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${ID:-}")"
+      fs version_id "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${VERSION_ID:-}")"
+      fs pretty_name "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${PRETTY_NAME:-}")"
       up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
       fn uptime_s "${up%%.*}"
       bt=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
@@ -245,7 +265,7 @@ s_os() {
       fs pid1 "$(rd /proc/1/comm)"
       fs loadavg "$(rd /proc/loadavg)"
       fn page_size "$(getconf PAGESIZE 2>/dev/null)"
-      sum "OS" "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}"), kernel $(uname -r) $(uname -m)"
+      sum "OS" "$(. /etc/os-release 2>/dev/null; printf '%s\n' "${PRETTY_NAME:-?}"), kernel $(uname -r) $(uname -m)"
       sum "Uptime at probe start" "${up%%.*} s"
       ;;
     macos)
@@ -739,7 +759,7 @@ s_timing() {
 }
 
 s_runner() {
-  local root ver wl rl wd n others acts tmpn sudo
+  local root ver wl rl wd n others acts tmpn sudo nproc_lim
   fs user "$(id -un 2>/dev/null)"
   fn uid "$(id -u 2>/dev/null)"
   fs groups "$(id -Gn 2>/dev/null)"
@@ -747,7 +767,10 @@ s_runner() {
   fs shell "${SHELL:-}"
   fs umask "$(umask)"
   fs ulimit_nofile "$(ulimit -n 2>/dev/null)"
-  fs ulimit_nproc "$(ulimit -u 2>/dev/null)"
+  # dash has no "ulimit -u". Linux gives the same soft limit in /proc.
+  nproc_lim=$(ulimit -u 2>/dev/null)
+  [ -n "$nproc_lim" ] || nproc_lim=$(awk '/^Max processes/{print $3}' /proc/self/limits 2>/dev/null)
+  fs ulimit_nproc "$nproc_lim"
   fs ulimit_stack_kb "$(ulimit -s 2>/dev/null)"
   # sudo -n never asks for a password. It only runs "true".
   if [ "$(id -u 2>/dev/null)" = 0 ]; then sudo=root
@@ -923,7 +946,8 @@ s_gpu() {
   local l n=0 nv
   if have lspci; then
     l=$(to 8 lspci 2>/dev/null | grep -i -E 'vga|3d controller|display|nvidia|amd/ati' | head -n 8)
-    fr pci "$(IFS=$'\n'; ja $l)"
+    fr pci "$(IFS='
+'; ja $l)"
   fi
   if have nvidia-smi; then
     nv=$(to 15 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -n 8)
@@ -1089,6 +1113,12 @@ s_clock() {
   obj
 }
 
+# env_names: the names of the exported variables, one for each line, sorted.
+# awk reads them from ENVIRON, so a value with a new line does not matter.
+env_names() {
+  awk 'BEGIN { for (k in ENVIRON) print k }' </dev/null | LC_ALL=C sort | grep -E '^[A-Za-z_][A-Za-z0-9_]*$'
+}
+
 # allowed NAME VALUE: exit 0 when the value of a non-GITHUB_ variable can
 # go to the output.
 allowed() {
@@ -1104,9 +1134,9 @@ allowed() {
 
 s_env() {
   local n v gh="" other="" names="" sens="" url
-  for n in $(compgen -e | LC_ALL=C sort); do
+  for n in $(env_names); do
     case $n in PROBE_*|BASH_FUNC_*|_) continue ;; esac
-    v=${!n-}
+    eval "v=\${$n-}"
     names="${names:+$names,}$(q "$n" 120)"
     if sensitive "$n"; then
       sens="${sens:+$sens,}$(q "$n" 120)"
@@ -1123,12 +1153,12 @@ s_env() {
   fr allowed_values "{$other}"
   # The cache service: presence and host name only, never a token.
   for n in ACTIONS_CACHE_URL ACTIONS_RESULTS_URL ACTIONS_RUNTIME_URL ACTIONS_ID_TOKEN_REQUEST_URL; do
-    url=${!n-}
+    eval "url=\${$n-}"
     fb "${n}_set" "$( [ -n "$url" ] && echo 1)"
   done
   fs actions_info_from_node "${PROBE_CACHE_INFO:-}"
   sum "Cache service (node step)" "${PROBE_CACHE_INFO:-not collected}"
-  sum "Env names" "$(compgen -e | grep -c -v -E '^(PROBE_|BASH_FUNC_|_$)' | tr -d ' ') names, $(printf '%s' "$sens" | tr ',' '\n' | grep -c . | tr -d ' ') sensitive"
+  sum "Env names" "$(env_names | grep -c -v -E '^(PROBE_|BASH_FUNC_|_$)' | tr -d ' ') names, $(printf '%s' "$sens" | tr ',' '\n' | grep -c . | tr -d ' ') sensitive"
   obj
 }
 
@@ -1140,7 +1170,7 @@ SECTIONS="meta:5 timing:10 os:30 cpu:20 memory:20 cgroup:10 disk:30 tmpfs:10 vir
 run_section() {
   local name=$1 lim=$2 part="$PROBE_WORK/part.$1" t0 t1 rc
   t0=$(now_ms)
-  to "$lim" "$BASH" "$SELF" --section "$name" > "$part" 2> "$PROBE_WORK/err.$name" </dev/null
+  to "$lim" "$PROBE_SH" "$SELF" --section "$name" > "$part" 2> "$PROBE_WORK/err.$name" </dev/null
   rc=$?
   t1=$(now_ms)
   TIMINGS="${TIMINGS:+$TIMINGS,}\"$name\":$((t1 - t0))"
@@ -1162,9 +1192,9 @@ valid_json() {
 # redact FILE: replace token patterns and the values of sensitive variables.
 redact() {
   local f=$1 n v tmp="$1.tmp"
-  for n in $(compgen -e); do
+  for n in $(env_names); do
     sensitive "$n" || continue
-    v=${!n-}
+    eval "v=\${$n-}"
     [ ${#v} -ge 8 ] || continue
     # A file path (for example SSH_AUTH_SOCK) is not a secret.
     case $v in /*) continue ;; esac
@@ -1193,7 +1223,7 @@ main() {
       --egress-geo) PROBE_EGRESS_GEO=1 ;;
       --budget) budget=$2; shift ;;
       --verbose) PROBE_VERBOSE=1 ;;
-      -h|--help) sed -n '3,31p' "$SELF"; exit 0 ;;
+      -h|--help) sed -n '3,32p' "$SELF"; exit 0 ;;
       *) echo "probe.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -1238,9 +1268,9 @@ main() {
 
   # The summary.
   sumf="$out/runner-probe-$slug.md"
-  local tab=$'\t'
+  local tab=$PROBE_TAB
   {
-    echo "### Runner probe: ${PROBE_PLATFORM:-} ${PROBE_LABEL:-$(uname -n)}"
+    printf '%s\n' "### Runner probe: ${PROBE_PLATFORM:-} ${PROBE_LABEL:-$(uname -n)}"
     echo
     echo "| Item | Value |"
     echo "| --- | --- |"
@@ -1249,17 +1279,17 @@ main() {
       [ -f "$PROBE_WORK/sum.$name" ] || continue
       sed "s/|/\\\\|/g; s/$tab/ | /; s/^/| /; s/\$/ |/" "$PROBE_WORK/sum.$name"
     done
-    echo "| Probe | $(($(now_ms) - total_t0)) ms, $(wc -c < "$f" | tr -d ' ') bytes of JSON, $nred redactions |"
-    [ -n "$ERRORS" ] && echo "| Section errors | $(printf '%s' "$ERRORS" | sed 's/|/\\|/g') |"
+    printf '%s\n' "| Probe | $(($(now_ms) - total_t0)) ms, $(wc -c < "$f" | tr -d ' ') bytes of JSON, $nred redactions |"
+    [ -n "$ERRORS" ] && printf '%s\n' "| Section errors | $(printf '%s' "$ERRORS" | sed 's/|/\\|/g') |"
   } > "$sumf"
   redact "$sumf"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$sumf" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    { echo "json=$f"; echo "summary=$sumf"; echo "slug=$slug"; } >> "$GITHUB_OUTPUT"
+    { printf '%s\n' "json=$f" "summary=$sumf" "slug=$slug"; } >> "$GITHUB_OUTPUT"
   fi
   rm -rf "$PROBE_WORK"
   if [ "${PROBE_VERBOSE:-0}" = 1 ]; then
-    echo "runner-probe: $f ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
+    printf '%s\n' "runner-probe: $f ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
   else
     echo "runner-probe: done ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
   fi

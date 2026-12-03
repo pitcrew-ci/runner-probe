@@ -43,7 +43,7 @@ jobs:
           t=$(date +%s%3N 2>/dev/null)
           case $t in *[!0-9]*|'') t=$(($(date +%s) * 1000)) ;; esac
           echo "PROBE_JOB_T0_MS=$t" >> "$GITHUB_ENV"
-      - uses: pitcrew-ci/runner-probe@v1
+      - uses: pitcrew-ci/runner-probe@v0
         with:
           label: ${{ matrix.runs_on }}
           platform: ${{ matrix.platform }}
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: pitcrew-ci/runner-probe
-          ref: v1
+          ref: v0
           persist-credentials: false
           sparse-checkout: compare.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

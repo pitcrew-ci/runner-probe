@@ -24,7 +24,7 @@ Documentation is at <https://pitcrew-ci.dev>.
 Add one step to a workflow job:
 
 ```yaml
-- uses: pitcrew-ci/runner-probe@v1
+- uses: pitcrew-ci/runner-probe@v0
   with:
     label: ubuntu-24.04
     platform: github
@@ -33,7 +33,7 @@ Add one step to a workflow job:
 To compare several platforms in one run:
 
 1. Copy `workflow.example.yml` to `.github/workflows/runner-probe.yml` in
-   the test repository. The workflow calls `uses: pitcrew-ci/runner-probe@v1`.
+   the test repository. The workflow calls `uses: pitcrew-ci/runner-probe@v0`.
 2. Add one matrix entry for each platform and label:
    `{ platform: NAME, runs_on: LABEL }`.
 3. Start the workflow from the Actions tab, or wait for the cron.

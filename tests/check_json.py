@@ -32,11 +32,44 @@ SECTIONS = (
     "probe",
 )
 
+# Required doctor keys: (section, key, type_name). Value may be null.
+DOCTOR_KEYS = (
+    ("memory", "thp", "str"),
+    ("memory", "thp_defrag", "str"),
+    ("memory", "dirty_ratio", "num"),
+    ("memory", "dirty_background_ratio", "num"),
+    ("memory", "dirty_expire_centisecs", "num"),
+    ("memory", "dirty_writeback_centisecs", "num"),
+    ("disk", "root_mount_options", "str"),
+    ("cgroup", "psi_cpu_some_avg10", "num"),
+    ("cgroup", "psi_io_some_avg10", "num"),
+    ("cgroup", "psi_memory_some_avg10", "num"),
+    ("containers", "docker_log_driver", "str"),
+    ("containers", "docker_userland_proxy", "bool"),
+    ("network", "resolv_ndots", "num"),
+    ("packages", "apt_timers_active", "str_list"),
+)
+
 
 def fail(msg):
     """Print an error message without probe values and exit non-zero."""
     print(f"check_json.py: {msg}", file=sys.stderr)
     return 1
+
+
+def check_type(val, kind):
+    """Return True when val is None or matches kind."""
+    if val is None:
+        return True
+    if kind == "str":
+        return isinstance(val, str)
+    if kind == "num":
+        return isinstance(val, (int, float)) and not isinstance(val, bool)
+    if kind == "bool":
+        return isinstance(val, bool)
+    if kind == "str_list":
+        return isinstance(val, list) and all(isinstance(x, str) for x in val)
+    return False
 
 
 def main():
@@ -67,8 +100,26 @@ def main():
         return fail("probe section is not an object")
 
     # probe.sh writes probe.errors as a section-to-message object; also accept a list.
-    if "errors" not in probe or not isinstance(probe["errors"], (dict, list)):
+    errors = probe.get("errors")
+    if "errors" not in probe or not isinstance(errors, (dict, list)):
         return fail("probe.errors is missing or has wrong type")
+
+    for section, key, kind in DOCTOR_KEYS:
+        sec_obj = data.get(section)
+        # Allow a section that timed out or was skipped under a tight budget.
+        if (
+            isinstance(sec_obj, dict)
+            and sec_obj == {"error": True}
+            and isinstance(errors, dict)
+            and section in errors
+        ):
+            continue
+        if not isinstance(sec_obj, dict):
+            return fail(f"section is not an object: {section}")
+        if key not in sec_obj:
+            return fail(f"missing key: {section}.{key}")
+        if not check_type(sec_obj[key], kind):
+            return fail(f"wrong type for key: {section}.{key}")
 
     return 0
 

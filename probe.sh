@@ -367,6 +367,11 @@ s_memory() {
       fs zswap "$(rd /sys/module/zswap/parameters/enabled)"
       fn zram_devices "$(ls -d /sys/block/zram* 2>/dev/null | wc -l | tr -d ' ')"
       fs thp "$(rd /sys/kernel/mm/transparent_hugepage/enabled | sed -n 's/.*\[\(.*\)\].*/\1/p')"
+      fs thp_defrag "$(rd /sys/kernel/mm/transparent_hugepage/defrag | sed -n 's/.*\[\(.*\)\].*/\1/p')"
+      fn dirty_ratio "$(rd /proc/sys/vm/dirty_ratio)"
+      fn dirty_background_ratio "$(rd /proc/sys/vm/dirty_background_ratio)"
+      fn dirty_expire_centisecs "$(rd /proc/sys/vm/dirty_expire_centisecs)"
+      fn dirty_writeback_centisecs "$(rd /proc/sys/vm/dirty_writeback_centisecs)"
       fn swappiness "$(rd /proc/sys/vm/swappiness)"
       fn overcommit_memory "$(rd /proc/sys/vm/overcommit_memory)"
       sum "Memory" "$(mib "$mt") MiB total, $(mib "$ma") MiB available"
@@ -376,19 +381,32 @@ s_memory() {
       mt=$(line1 sysctl -n hw.memsize)
       [ -n "$mt" ] && fn total_mb $((mt / 1048576))
       fs swapusage "$(line1 sysctl -n vm.swapusage)"
+      fs thp ""; fs thp_defrag ""; fn dirty_ratio ""; fn dirty_background_ratio ""
+      fn dirty_expire_centisecs ""; fn dirty_writeback_centisecs ""
       [ -n "$mt" ] && sum "Memory" "$((mt / 1048576)) MiB total"
       ;;
     windows)
       mt=$(to 20 powershell -NoProfile -Command '(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize' 2>/dev/null | tr -d '\r' | head -n 1)
       fn total_mb "$(mib "$mt")"
+      fs thp ""; fs thp_defrag ""; fn dirty_ratio ""; fn dirty_background_ratio ""
+      fn dirty_expire_centisecs ""; fn dirty_writeback_centisecs ""
       sum "Memory" "$(mib "$mt") MiB total"
       ;;
   esac
   obj
 }
 
+# psi_avg10 FILE: the avg10 value on the "some" line of a /proc/pressure file.
+psi_avg10() {
+  [ -r "$1" ] || return 0
+  awk '$1=="some"{for(i=2;i<=NF;i++) if($i ~ /^avg10=/){sub(/^avg10=/,"",$i); print $i; exit}}' "$1" 2>/dev/null
+}
+
 s_cgroup() {
-  [ "$OS_KIND" = linux ] || { obj; return; }
+  if [ "$OS_KIND" != linux ]; then
+    fn psi_cpu_some_avg10 ""; fn psi_io_some_avg10 ""; fn psi_memory_some_avg10 ""
+    obj; return
+  fi
   local path d v quota period mem cgv
   if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
     cgv=v2; fs version v2
@@ -434,12 +452,15 @@ s_cgroup() {
     if [ -n "$mem" ] && [ ${#mem} -lt 18 ]; then fn effective_memory_mb $((mem / 1048576)); else fn effective_memory_mb ""; fi
     memlim=$mem
   fi
+  fn psi_cpu_some_avg10 "$(psi_avg10 /proc/pressure/cpu)"
+  fn psi_io_some_avg10 "$(psi_avg10 /proc/pressure/io)"
+  fn psi_memory_some_avg10 "$(psi_avg10 /proc/pressure/memory)"
   sum "cgroup" "$cgv, CPU limit ${cpus:-none}, memory limit $( [ -n "${memlim:-}" ] && [ ${#memlim} -lt 18 ] && echo "$((memlim / 1048576)) MiB" || echo none)"
   obj
 }
 
 s_disk() {
-  local p seen=" " items="" line dev type size used avail pct mnt save b n
+  local p seen=" " items="" line dev type size used avail pct mnt save b n root_opts=""
   for p in / "${GITHUB_WORKSPACE:-}" "${RUNNER_TEMP:-}" "${RUNNER_TOOL_CACHE:-}" "${HOME:-}" /tmp /var/lib/docker /mnt; do
     if [ -z "$p" ] || [ ! -d "$p" ]; then continue; fi
     if [ "$OS_KIND" = linux ]; then
@@ -482,7 +503,13 @@ s_disk() {
     done
     fr block_devices "[$items]"
     sum "Block devices" "$(for b in /sys/block/*; do n=$(basename "$b"); case $n in loop*|ram*) continue ;; esac; s=$(rd "$b/size"); printf '%s %sG %s; ' "$n" "$(( ${s:-0} / 2097152 ))" "$(rd "$b/device/model" | sed 's/[[:space:]]*$//')"; done)"
+    if [ -r /proc/mounts ]; then
+      root_opts=$(awk '$2=="/"{opts=$4} END{if(opts!="") print opts}' /proc/mounts 2>/dev/null)
+    fi
+  elif [ "$OS_KIND" = macos ]; then
+    root_opts=$(mount 2>/dev/null | sed -n 's|^.* on / (\(.*\))$|\1|p' | head -n 1)
   fi
+  fs root_mount_options "$root_opts"
   obj
 }
 
@@ -588,7 +615,7 @@ s_tmpfs() {
 }
 
 s_network() {
-  local items="" i n save defif mtus="" ns="" search="" v6=0 v6route=0 tr loc colo
+  local items="" i n save defif mtus="" ns="" search="" ndots="" v6=0 v6route=0 tr loc colo
   if [ "$OS_KIND" = linux ]; then
     defif=$(awk '$2=="00000000"{print $1; exit}' /proc/net/route 2>/dev/null)
     fs default_iface "$defif"
@@ -620,7 +647,9 @@ s_network() {
     fr resolv_nameservers "$(ja $ns)"
     fs resolv_search "$search"
     fs resolv_options "$(awk '$1=="options"{$1=""; print}' /etc/resolv.conf | head -n 1)"
+    ndots=$(awk '$1=="options"{for(i=2;i<=NF;i++) if($i ~ /^ndots:[0-9]+$/){sub(/^ndots:/,"",$i); v=$i}} END{if(v!="") print v}' /etc/resolv.conf 2>/dev/null)
   fi
+  fn resolv_ndots "$ndots"
   if have resolvectl; then
     fs resolved_dns "$(to 5 resolvectl dns 2>/dev/null | tr '\n' ';' | cut -c1-300)"
   fi
@@ -805,12 +834,29 @@ s_gpu() {
   obj
 }
 
+# daemon_json_val KEY FILE: read a top-level string or boolean from daemon.json.
+daemon_json_val() {
+  local key=$1 file=$2
+  [ -r "$file" ] || return 0
+  if have python3; then
+    python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+v=d.get(sys.argv[2])
+if isinstance(v, bool): print("true" if v else "false")
+elif isinstance(v, str): print(v)' "$file" "$key" 2>/dev/null
+  elif have jq; then
+    jq -r --arg k "$key" 'if has($k) and ((.[$k]|type)=="boolean" or (.[$k]|type)=="string") then .[$k] else empty end' "$file" 2>/dev/null
+  else
+    tr -d '\n\r' < "$file" 2>/dev/null | sed -E -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*(\"([^\"]*)\"|true|false).*/\\1/p" | sed 's/^"//; s/"$//'
+  fi
+}
+
 s_containers() {
-  local info
+  local info log_driver="" uproxy=""
   if have docker; then
     fs docker_client "$(to 10 docker version --format '{{.Client.Version}}' 2>/dev/null </dev/null)"
     fs docker_server "$(to 10 docker version --format '{{.Server.Version}}' 2>/dev/null </dev/null)"
-    info=$(to 10 docker info --format '{{.Driver}}|{{.CgroupDriver}}|{{.CgroupVersion}}|{{.DockerRootDir}}|{{.NCPU}}|{{.MemTotal}}|{{.Images}}|{{.Containers}}|{{range .RegistryConfig.Mirrors}}{{.}} {{end}}|{{.SecurityOptions}}' 2>/dev/null </dev/null)
+    info=$(to 10 docker info --format '{{.Driver}}|{{.CgroupDriver}}|{{.CgroupVersion}}|{{.DockerRootDir}}|{{.NCPU}}|{{.MemTotal}}|{{.Images}}|{{.Containers}}|{{range .RegistryConfig.Mirrors}}{{.}} {{end}}|{{.SecurityOptions}}|{{.LoggingDriver}}' 2>/dev/null </dev/null)
     if [ -n "$info" ]; then
       local IFS='|'
       set -- $info
@@ -821,6 +867,7 @@ s_containers() {
       # Strip any user:password@ part of a mirror URL.
       fs mirrors "$(printf '%s' "${9:-}" | sed 's#//[^/@ ]*@#//#g')"
       fs security_options "${10:-}"
+      log_driver=${11:-}
     fi
     fs buildx "$(line1 docker buildx version)"
     fs compose "$(line1 docker compose version --short)"
@@ -828,6 +875,14 @@ s_containers() {
   else
     sum "Docker" "not installed"
   fi
+  [ -n "$log_driver" ] || log_driver=$(daemon_json_val "log-driver" /etc/docker/daemon.json)
+  fs docker_log_driver "$log_driver"
+  uproxy=$(daemon_json_val "userland-proxy" /etc/docker/daemon.json)
+  case $uproxy in
+    true) fr docker_userland_proxy true ;;
+    false) fr docker_userland_proxy false ;;
+    *) fr docker_userland_proxy null ;;
+  esac
   local t
   for t in docker-compose podman buildah skopeo containerd runc crun nerdctl qemu-img; do
     if have "$t"; then fs "$t" "$(line1 "$t" --version)"; else fs "$t" ""; fi
@@ -889,7 +944,7 @@ s_toolcache() {
 }
 
 s_packages() {
-  local hosts
+  local hosts timers="" u
   if have dpkg-query; then fn dpkg "$(to 15 dpkg-query -f '.\n' -W 2>/dev/null | wc -l | tr -d ' ')"; fi
   if have rpm; then fn rpm "$(to 15 rpm -qa 2>/dev/null | wc -l | tr -d ' ')"; fi
   if have apk; then fn apk "$(to 15 apk info 2>/dev/null | wc -l | tr -d ' ')"; fi
@@ -900,6 +955,14 @@ s_packages() {
     fr apt_hosts "$(ja $hosts)"
     sum "APT mirrors" "$(printf "%s " $hosts)"
   fi
+  if have systemctl; then
+    for u in apt-daily.timer apt-daily-upgrade.timer man-db.timer plocate-updatedb.timer snapd.service unattended-upgrades.service; do
+      if [ "$(to 5 systemctl is-active "$u" 2>/dev/null)" = active ]; then
+        timers="${timers:+$timers }$u"
+      fi
+    done
+  fi
+  fr apt_timers_active "$(ja $timers)"
   obj
 }
 

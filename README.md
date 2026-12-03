@@ -73,20 +73,20 @@ are skipped.
 | `timing` | The first step time (from the workflow), the probe start, the boot time, the start of the `Runner.Listener` and `Runner.Worker` processes, and the differences. |
 | `os` | Kernel, distribution, uptime at the probe start, PID 1, load, page size. |
 | `cpu` | Model, vendor, `nproc`, online CPUs, `lscpu` sockets, cores, threads, caches, hypervisor, all flags, x86-64 ISA level, AVX2, AVX-512, AMX, SHA, VMX/SVM, SVE, CPU steal and busy share in a 1 s sample. |
-| `memory` | Total, available, swap and swap devices, zswap, zram, transparent huge pages, swappiness, overcommit. |
-| `cgroup` | Version, path, `cpu.max`, `memory.max`, `memory.high`, `memory.swap.max`, `pids.max`, cpuset, and the tightest CPU and memory limit up to the root. cgroup v1 quota and limit. |
-| `disk` | The file systems of `/`, the workspace, `RUNNER_TEMP`, the tool cache, home, `/tmp`, `/var/lib/docker`, `/mnt` (type, size, free). Block devices from `/sys/block` (size, rotational, model, vendor, scheduler, driver). |
+| `memory` | Total, available, swap and swap devices, zswap, zram, transparent huge pages and defrag, dirty page sysctls, swappiness, overcommit. |
+| `cgroup` | Version, path, `cpu.max`, `memory.max`, `memory.high`, `memory.swap.max`, `pids.max`, cpuset, and the tightest CPU and memory limit up to the root. cgroup v1 quota and limit. PSI `some` avg10 for CPU, IO and memory. |
+| `disk` | The file systems of `/`, the workspace, `RUNNER_TEMP`, the tool cache, home, `/tmp`, `/var/lib/docker`, `/mnt` (type, size, free). Root mount options. Block devices from `/sys/block` (size, rotational, model, vendor, scheduler, driver). |
 | `disk_test` | A dd write (O_DIRECT, else buffered and sync) and read (O_DIRECT, else buffered) of N MiB in `RUNNER_TEMP`. With fio: 4k random read and write IOPS, queue depth 32, 5 s each. |
 | `tmpfs` | All tmpfs mounts and sizes, the type of `/tmp`, the size of `/dev/shm`. |
-| `network` | Interfaces (MTU, state, speed, driver), default interface and MTU, IPv6 address and default route, DNS servers, search domains and options, `resolvectl dns`, proxy presence. Optional: egress country and Cloudflare location. |
+| `network` | Interfaces (MTU, state, speed, driver), default interface and MTU, IPv6 address and default route, DNS servers, search domains, options and `ndots`, `resolvectl dns`, proxy presence. Optional: egress country and Cloudflare location. |
 | `net_latency` | 3 requests each to `github.com`, `ghcr.io`, `registry.npmjs.org`, `pypi.org`: HTTP code and version, IP family, first DNS time, lowest connect and TLS time, median TTFB and total. |
 | `virt` | `systemd-detect-virt` (VM and container), DMI vendor, product, BIOS and board (no serial, no UUID), `/dev/kvm` and its access, the nested KVM parameter, container marker files, Xen. |
 | `runner` | User, UID, groups, home, shell, umask, ulimits, sudo (`sudo -n true` only), runner directory and version, configuration file present (a JIT runner has none), the ephemeral flag, `_diag` log counts, other workspaces and cached actions (signs of reuse), `/tmp` entry count. |
 | `gpu` | `lspci` display devices, `nvidia-smi` name, memory and driver, `/dev/nvidia0`, DRI render nodes. |
-| `containers` | Docker client and server, storage driver, cgroup driver, root directory, images and containers, registry mirrors, security options, buildx, compose, podman, buildah, skopeo, containerd, runc, crun, nerdctl, qemu-img, binfmt QEMU handlers. |
+| `containers` | Docker client and server, storage driver, cgroup driver, root directory, log driver, userland proxy, images and containers, registry mirrors, security options, buildx, compose, podman, buildah, skopeo, containerd, runc, crun, nerdctl, qemu-img, binfmt QEMU handlers. |
 | `toolchains` | The first version line of about 50 tools: node, npm, python, go, java, rustc, gcc, clang, dotnet, git, gh and others. Slow tools and tools that can download files (gradle, bazel, az, aws, gcloud, kubectl) get their path only. |
 | `toolcache` | The hosted tool cache directory, its tools and versions, its size (`du`, 30 s limit). |
-| `packages` | dpkg, rpm or apk package count. APT mirror host names. |
+| `packages` | dpkg, rpm or apk package count. APT mirror host names. Active APT and maintenance systemd units. |
 | `clock` | Clock source, NTP synchronization, chrony reference, offset and stratum. |
 | `env` | All variable names. Values of `GITHUB_*` variables. Values of an allowlist (`RUNNER_*` paths and names, `ImageOS`, `PATH`, `HOME` and similar). Names that can hold a secret. Presence of the cache service variables. The host names from the node step. |
 | `probe` | Total time, redaction count, time of each section, errors. |

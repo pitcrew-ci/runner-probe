@@ -51,8 +51,10 @@ bash probe.sh --out "$RUNNER_TEMP/runner-probe" --label LABEL --platform NAME
 ```
 
 Options: `--no-disk-test`, `--disk-mb N` (default 256, at most 2048),
-`--no-net`, `--egress-geo`, `--budget SECONDS` (default 420). The script
-always exits 0.
+`--no-net`, `--egress-geo`, `--budget SECONDS` (default 420), `--verbose`.
+The script always exits 0. The last log line has no file path, because the
+file name can hold the host name. `--verbose` (or `PROBE_VERBOSE=1`) adds
+the path. The action reads the path from the step output `json`.
 
 To compare files:
 

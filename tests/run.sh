@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Run the four runner-probe test cases.
+# Run the five runner-probe test cases.
 set -u
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -180,10 +180,50 @@ sys.exit(1 if "/" in v or "lowerdir" in v else 0)' "$out"; then
   fi
 }
 
+# Case (e): the log line has no path by default, and has the path with --verbose
+run_case_e() {
+  local name="case e (log path only with --verbose)"
+  local out="$WORK/case-e"
+  mkdir -p "$out"
+  if ! bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net >"$out/quiet.log" 2>&1; then
+    fail "$name" "probe.sh exited non-zero"
+    return
+  fi
+  if grep -q -e "$out" -e "host-e-label" -e "runner-probe-.*json" "$out/quiet.log"; then
+    fail "$name" "the default log holds the output path"
+    return
+  fi
+  if ! grep -q '^runner-probe: done' "$out/quiet.log"; then
+    fail "$name" "the default log has no final line"
+    return
+  fi
+  if ! bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net --verbose >"$out/verbose.log" 2>&1; then
+    fail "$name" "probe.sh --verbose exited non-zero"
+    return
+  fi
+  if ! grep -q "runner-probe: $out/runner-probe-host-e-label.json" "$out/verbose.log"; then
+    fail "$name" "--verbose does not print the path"
+    return
+  fi
+  if ! PROBE_VERBOSE=1 bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net 2>&1 | grep -q "runner-probe-host-e-label.json"; then
+    fail "$name" "PROBE_VERBOSE=1 does not print the path"
+    return
+  fi
+  # The GITHUB_OUTPUT file still gets the path, for the action.
+  : > "$out/gh_output"
+  GITHUB_OUTPUT="$out/gh_output" bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net >/dev/null 2>&1
+  if ! grep -q "^json=$out/runner-probe-host-e-label.json" "$out/gh_output"; then
+    fail "$name" "GITHUB_OUTPUT has no json path"
+    return
+  fi
+  pass "$name"
+}
+
 run_case_a
 run_case_b
 run_case_c
 run_case_d
+run_case_e
 
 echo "Results: $PASSED passed, $FAILED failed, $SKIPPED skipped"
 [ "$FAILED" -eq 0 ]

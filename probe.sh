@@ -4,11 +4,14 @@
 #
 # Usage: probe.sh [--out DIR] [--label L] [--platform P] [--no-disk-test]
 #                 [--disk-mb N] [--no-net] [--egress-geo] [--budget S]
+#                 [--verbose]
 #
 # The script writes runner-probe-SLUG.json and runner-probe-SLUG.md (the
 # summary) to DIR. It runs each section in its own process with a time
 # limit. A section that fails or times out gets an "error" entry. The
-# script always exits 0.
+# script always exits 0. By default the final log line has no path, because
+# the file name can hold the host name. --verbose (or PROBE_VERBOSE=1) adds
+# the path.
 #
 # Safety rules (README.md, "Safety"):
 # - The script never prints an environment value, except GITHUB_* values
@@ -1090,7 +1093,8 @@ main() {
       --no-net) PROBE_NET=0 ;;
       --egress-geo) PROBE_EGRESS_GEO=1 ;;
       --budget) budget=$2; shift ;;
-      -h|--help) sed -n '3,28p' "$SELF"; exit 0 ;;
+      --verbose) PROBE_VERBOSE=1 ;;
+      -h|--help) sed -n '3,31p' "$SELF"; exit 0 ;;
       *) echo "probe.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -1155,7 +1159,11 @@ main() {
     { echo "json=$f"; echo "summary=$sumf"; echo "slug=$slug"; } >> "$GITHUB_OUTPUT"
   fi
   rm -rf "$PROBE_WORK"
-  echo "runner-probe: $f ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
+  if [ "${PROBE_VERBOSE:-0}" = 1 ]; then
+    echo "runner-probe: $f ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
+  else
+    echo "runner-probe: done ($(wc -c < "$f" | tr -d ' ') bytes, $(($(now_ms) - total_t0)) ms)"
+  fi
   exit 0
 }
 

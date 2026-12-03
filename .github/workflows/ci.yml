@@ -31,6 +31,8 @@ jobs:
         runner:
           - ubuntu-24.04
           - ubuntu-24.04-arm
+          - macos-15
+          - macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -38,7 +40,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Run tests
-        run: bash tests/run.sh
+        shell: bash
+        run: |
+          if [ "$(uname -s)" = Darwin ]; then
+            # macOS: use the system Bash 3.2.
+            /bin/bash --version | head -n 1
+            /bin/bash tests/run.sh
+          else
+            bash tests/run.sh
+          fi
+      - name: Show the macos section
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p build/ci
+          /bin/bash probe.sh --out build/ci --label ci-macos --no-disk-test --no-net
+          python3 -I -c 'import glob,json; d=json.load(open(glob.glob("build/ci/runner-probe-*.json")[0])); print(json.dumps(d["macos"], indent=1, sort_keys=True)); print(d["probe"]["errors"])'
 
   action:
     name: local action

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Run the five runner-probe test cases.
+# Run the runner-probe test cases.
 set -u
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -99,7 +99,7 @@ run_case_a() {
   local name="case a (--no-disk-test --no-net)"
   local out="$WORK/case-a"
   mkdir -p "$out"
-  if ! FAKE_TOKEN=ghp_x bash "$PROBE" --out "$out" --label test-a --no-disk-test --no-net >"$out/probe.log" 2>&1; then
+  if ! FAKE_TOKEN=ghp_x "$BASH" "$PROBE" --out "$out" --label test-a --no-disk-test --no-net >"$out/probe.log" 2>&1; then
     fail "$name" "probe.sh exited non-zero"
     return
   fi
@@ -134,7 +134,7 @@ run_case_c() {
   local name="case c (--budget 2)"
   local out="$WORK/case-c"
   mkdir -p "$out"
-  if ! FAKE_TOKEN=ghp_x bash "$PROBE" --out "$out" --label test-c --budget 2 >"$out/probe.log" 2>&1; then
+  if ! FAKE_TOKEN=ghp_x "$BASH" "$PROBE" --out "$out" --label test-c --budget 2 >"$out/probe.log" 2>&1; then
     fail "$name" "probe.sh exited non-zero"
     return
   fi
@@ -185,7 +185,7 @@ run_case_e() {
   local name="case e (log path only with --verbose)"
   local out="$WORK/case-e"
   mkdir -p "$out"
-  if ! bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net >"$out/quiet.log" 2>&1; then
+  if ! "$BASH" "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net >"$out/quiet.log" 2>&1; then
     fail "$name" "probe.sh exited non-zero"
     return
   fi
@@ -197,7 +197,7 @@ run_case_e() {
     fail "$name" "the default log has no final line"
     return
   fi
-  if ! bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net --verbose >"$out/verbose.log" 2>&1; then
+  if ! "$BASH" "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net --verbose >"$out/verbose.log" 2>&1; then
     fail "$name" "probe.sh --verbose exited non-zero"
     return
   fi
@@ -205,15 +205,71 @@ run_case_e() {
     fail "$name" "--verbose does not print the path"
     return
   fi
-  if ! PROBE_VERBOSE=1 bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net 2>&1 | grep -q "runner-probe-host-e-label.json"; then
+  if ! PROBE_VERBOSE=1 "$BASH" "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net 2>&1 | grep -q "runner-probe-host-e-label.json"; then
     fail "$name" "PROBE_VERBOSE=1 does not print the path"
     return
   fi
   # The GITHUB_OUTPUT file still gets the path, for the action.
   : > "$out/gh_output"
-  GITHUB_OUTPUT="$out/gh_output" bash "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net >/dev/null 2>&1
+  GITHUB_OUTPUT="$out/gh_output" "$BASH" "$PROBE" --out "$out" --label host-e-label --no-disk-test --no-net >/dev/null 2>&1
   if ! grep -q "^json=$out/runner-probe-host-e-label.json" "$out/gh_output"; then
     fail "$name" "GITHUB_OUTPUT has no json path"
+    return
+  fi
+  pass "$name"
+}
+
+# Case (f): macOS only. The macos section has no host name, user name,
+# home path, volume name, UUID or serial number. A system that is not
+# macOS gets a skip.
+run_case_f() {
+  local name="case f (macos section holds no private value)"
+  if [ "$(uname -s)" != Darwin ]; then
+    skip "$name" "not macOS"
+    return
+  fi
+  local out="$WORK/case-f" f="" g
+  mkdir -p "$out"
+  if ! FAKE_TOKEN=ghp_x "$BASH" "$PROBE" --out "$out" --label test-f --no-disk-test --no-net >"$out/probe.log" 2>&1; then
+    fail "$name" "probe.sh exited non-zero"
+    return
+  fi
+  for g in "$out"/runner-probe-*.json; do f=$g; done
+  if ! verify_output "$name" "$out"; then
+    return
+  fi
+  # The private values of this host. The test may call ioreg; the probe may not.
+  local priv="$out/private.txt"
+  {
+    uname -n
+    hostname -s 2>/dev/null
+    scutil --get ComputerName 2>/dev/null
+    scutil --get LocalHostName 2>/dev/null
+    scutil --get HostName 2>/dev/null
+    id -un
+    printf '%s\n' "$HOME"
+    ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null |
+      sed -n 's/.*"IOPlatformSerialNumber" = "\(.*\)"/\1/p; s/.*"IOPlatformUUID" = "\(.*\)"/\1/p'
+    diskutil info / 2>/dev/null |
+      sed -n 's/^[[:space:]]*\(Volume Name\|Volume UUID\|Disk \/ Partition UUID\|Device Node\|Mount Point\):[[:space:]]*//p'
+  } | sed '/^[[:space:]]*$/d' | sort -u > "$priv"
+  if ! python3 -I -c 'import json,re,sys
+d=json.load(open(sys.argv[1]))
+m=json.dumps(d["macos"])
+bad=[]
+if "/Users/" in m or "/private/" in m:
+    bad.append("path")
+if re.search(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", m):
+    bad.append("uuid")
+for line in open(sys.argv[2]):
+    v=line.strip()
+    # A short value (for example "/" or "Data") says nothing. Skip it.
+    if len(v) >= 4 and v in m:
+        bad.append("private value")
+if bad:
+    print("macos section holds: " + ", ".join(sorted(set(bad))))
+    sys.exit(1)' "$f" "$priv"; then
+    fail "$name" "private value in the macos section"
     return
   fi
   pass "$name"
@@ -224,6 +280,7 @@ run_case_b
 run_case_c
 run_case_d
 run_case_e
+run_case_f
 
 echo "Results: $PASSED passed, $FAILED failed, $SKIPPED skipped"
 [ "$FAILED" -eq 0 ]

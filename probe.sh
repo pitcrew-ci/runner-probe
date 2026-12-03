@@ -36,7 +36,7 @@
 # shellcheck disable=SC2317,SC2086,SC2046,SC2012,SC1091
 set -u
 PROBE_SCHEMA="pitcrew.runner-probe/v1"
-PROBE_VERSION=1
+PROBE_VERSION=2
 SELF="${BASH_SOURCE[0]}"
 case $SELF in /*) ;; *) SELF="$(cd "$(dirname "$SELF")" && pwd)/$(basename "$SELF")" ;; esac
 
@@ -75,8 +75,9 @@ now_ms() {
     echo $((t / 1000))
     return
   fi
-  local t
-  t=$(date +%s%3N 2>/dev/null)
+  local t=""
+  # BSD date has no %N. On macOS go straight to perl.
+  [ "$OS_KIND" = macos ] || t=$(date +%s%3N 2>/dev/null)
   case $t in
     *[!0-9]*|'') ;;
     *) if [ ${#t} -ge 13 ]; then echo "$t"; return; fi ;;
@@ -820,6 +821,103 @@ s_virt() {
   obj
 }
 
+# sc KEY: the value of one sysctl key (5 s limit). No text on an error.
+sc() { to 5 sysctl -n "$1" 2>/dev/null </dev/null | head -n 1; }
+
+# en_dis TEXT: "enabled" or "disabled" when the text holds that word, else "unknown".
+en_dis() {
+  case $1 in
+    *[Dd]isabled*) echo disabled ;;
+    *[Ee]nabled*) echo enabled ;;
+    *) echo unknown ;;
+  esac
+}
+
+# yes_no TEXT: 1 for "Yes", 0 for "No", nothing for other text.
+yes_no() {
+  case $1 in
+    Yes*) echo 1 ;;
+    No*) echo 0 ;;
+  esac
+}
+
+# di_field TEXT NAME: the value of one "NAME: value" line of diskutil text.
+di_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2:[[:space:]]*//p" | head -n 1; }
+
+# The macOS section. It reads no host name, user name, volume name, UUID or
+# serial number. It never calls system_profiler, ioreg, scutil, hostname or id.
+s_macos() {
+  [ "$OS_KIND" = macos ] || { obj; return; }
+  local sip spot spotv vm pgsz free act inact wired comp pin pout sin sout avail
+  local di fsp ssd virt blk fv bp brew_kind
+  sip=$(to 5 csrutil status 2>/dev/null </dev/null | head -n 3)
+  fs sip_status "$(en_dis "$sip")"
+  spot=$(to 5 mdutil -s / 2>/dev/null </dev/null | grep -i 'indexing' | head -n 1)
+  case $spot in
+    *"Indexing enabled"*) spotv=enabled ;;
+    *"Indexing disabled"*) spotv=disabled ;;
+    *) spotv=unknown ;;
+  esac
+  fs spotlight_root "$spotv"
+  fn memory_pressure_level "$(sc kern.memorystatus_vm_pressure_level)"
+  pgsz=$(sc hw.pagesize)
+  fn page_size "$pgsz"
+  vm=$(to 5 vm_stat 2>/dev/null </dev/null | awk -F: '
+    { v = $2; gsub(/[^0-9]/, "", v); n[$1] = v }
+    function g(k) { return (n[k] == "" ? "-" : n[k]) }
+    END { printf "%s %s %s %s %s %s %s %s %s", g("Pages free"), g("Pages active"), g("Pages inactive"), g("Pages wired down"), g("Pages occupied by compressor"), g("Pageins"), g("Pageouts"), g("Swapins"), g("Swapouts") }')
+  # shellcheck disable=SC2086
+  set -- $vm
+  free=${1:-}; act=${2:-}; inact=${3:-}; wired=${4:-}; comp=${5:-}
+  pin=${6:-}; pout=${7:-}; sin=${8:-}; sout=${9:-}
+  fn pages_free "$free"; fn pages_active "$act"; fn pages_inactive "$inact"
+  fn pages_wired "$wired"; fn pages_compressed "$comp"
+  fn pageins "$pin"; fn pageouts "$pout"; fn swapins "$sin"; fn swapouts "$sout"
+  avail=""
+  case "$free$inact$pgsz" in
+    *[!0-9]*) ;;
+    *) if [ -n "$free" ] && [ -n "$inact" ] && [ -n "$pgsz" ]; then avail=$(( (free + inact) * pgsz / 1048576 )); fi ;;
+  esac
+  fn mem_available_mb "$avail"
+  fn rosetta_translated "$(sc sysctl.proc_translated)"
+  fb rosetta_installed "$( [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ] && echo 1)"
+  di=$(to 10 diskutil info / 2>/dev/null </dev/null)
+  fsp=$(di_field "$di" 'File System Personality')
+  ssd=$(yes_no "$(di_field "$di" 'Solid State')")
+  virt=$(yes_no "$(di_field "$di" 'Virtual')")
+  blk=$(di_field "$di" 'Device Block Size' | sed -n 's/^\([0-9][0-9]*\).*/\1/p')
+  fv=$(yes_no "$(di_field "$di" 'FileVault')")
+  fs root_fs_personality "$fsp" 64
+  fn root_solid_state "$ssd"
+  fn root_virtual "$virt"
+  fn root_block_size "$blk"
+  fn root_encrypted "$fv"
+  fn ram_disks "$(to 10 hdiutil info 2>/dev/null </dev/null | grep -c 'ram://')"
+  fn softwareupdate_auto_check "$(to 5 defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled 2>/dev/null </dev/null | head -n 1)"
+  fn timemachine_auto_backup "$(to 5 defaults read /Library/Preferences/com.apple.TimeMachine AutoBackup 2>/dev/null </dev/null | head -n 1)"
+  brew_kind=none
+  if have brew; then
+    bp=$(to 20 brew --prefix 2>/dev/null </dev/null | head -n 1)
+    case $bp in
+      /opt/homebrew) brew_kind=opt_homebrew ;;
+      /usr/local) brew_kind=usr_local ;;
+      *) brew_kind=other ;;
+    esac
+    fs brew_version "$(to 20 brew --version 2>/dev/null </dev/null | sed -n '/^Homebrew /{p;q;}' | cut -c1-60)"
+  else
+    fs brew_version ""
+  fi
+  fs brew_prefix_kind "$brew_kind"
+  fs xcode_version "$(to 15 xcodebuild -version 2>/dev/null </dev/null | sed -n '/^Xcode /{p;q;}' | cut -c1-60)" 60
+  fs hw_model "$(sc hw.model)" 64
+  fn perflevel0_cpus "$(sc hw.perflevel0.physicalcpu)"
+  fn perflevel1_cpus "$(sc hw.perflevel1.physicalcpu)"
+  fn cachelinesize "$(sc hw.cachelinesize)"
+  fn l2cachesize "$(sc hw.l2cachesize)"
+  sum "macOS" "SIP $(en_dis "$sip"), Spotlight on /: $spotv, memory available ${avail:-?} MiB"
+  obj
+}
+
 s_gpu() {
   local l n=0 nv
   if have lspci; then
@@ -1033,7 +1131,7 @@ s_env() {
   obj
 }
 
-SECTIONS="meta:5 timing:10 os:30 cpu:20 memory:20 cgroup:10 disk:30 tmpfs:10 virt:15 runner:30 env:20 clock:10 network:30 gpu:30 containers:60 toolchains:180 toolcache:45 packages:30 net_latency:150 disk_test:150"
+SECTIONS="meta:5 timing:10 os:30 cpu:20 memory:20 cgroup:10 disk:30 tmpfs:10 virt:15 macos:30 runner:30 env:20 clock:10 network:30 gpu:30 containers:60 toolchains:180 toolcache:45 packages:30 net_latency:150 disk_test:150"
 
 # ---------- Main ----------
 

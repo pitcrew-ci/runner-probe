@@ -3,6 +3,10 @@
 # Run the five runner-probe test cases.
 set -u
 
+# On GitHub, GITHUB_RUN_ATTEMPT adds "-aN" to the output file name. Case e
+# looks for a fixed file name. Remove the variable for all cases.
+unset GITHUB_RUN_ATTEMPT
+
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROBE="$REPO/probe.sh"
 CHECK="$REPO/tests/check_json.py"

@@ -57,6 +57,42 @@ jobs:
           /bin/bash probe.sh --out build/ci --label ci-macos --no-disk-test --no-net
           python3 -I -c 'import glob,json; d=json.load(open(glob.glob("build/ci/runner-probe-*.json")[0])); print(json.dumps(d["macos"], indent=1, sort_keys=True)); print(d["probe"]["errors"])'
 
+  # The probe on Alpine (musl, busybox). The probe needs bash. The tests need
+  # python3. The runner supports JavaScript actions in an Alpine container on
+  # x64 only, so the arm64 check uses docker run on the host (job alpine-docker).
+  alpine-container:
+    name: alpine container (x64)
+    runs-on: ubuntu-24.04
+    container: alpine:3.22
+    timeout-minutes: 15
+    steps:
+      - name: Install bash and python3
+        run: apk add --no-cache bash python3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run tests
+        run: bash tests/run.sh
+
+  alpine-docker:
+    name: alpine docker (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run tests in alpine:3.22
+        run: |
+          docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh -c \
+            'apk add --no-cache bash python3 >/dev/null && cp -r /src /r && cd /r && bash tests/run.sh'
+
   action:
     name: local action
     runs-on: ubuntu-24.04

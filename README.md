@@ -62,6 +62,21 @@ To compare files:
 python3 compare.py [--jobs jobs.jsonl] [--csv] [--all] runner-probe-*.json
 ```
 
+## Alpine and busybox
+
+The probe runs on Alpine (musl, busybox) when bash is present.
+
+- Install bash: `apk add bash`. The image has no bash by default, and the
+  script needs it. The probe has no other required package.
+- The probe reads `/proc`, `/sys` and the busybox tools. The result has no
+  error entry in this case. These optional tools add detail: `util-linux`
+  (the `lscpu` fields of the cpu section), `python3` or `jq` (JSON checks).
+- The tests run in `alpine:3.22` in CI (jobs `alpine-container` and
+  `alpine-docker`, x64 and arm64).
+- In a GitHub container job on Alpine, JavaScript actions run on x64
+  runners only. The local action of this repository is a composite action
+  with JavaScript steps. On an arm64 runner, call `probe.sh` in a `run` step.
+
 ## What it collects
 
 Each section runs in its own process with a time limit. A section that

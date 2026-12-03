@@ -7,7 +7,7 @@
 #   sh tests/run.sh
 #   PROBE_SH=/bin/dash sh tests/run.sh
 #   PROBE_SH=/bin/bash dash tests/run.sh
-# "local" is not in POSIX but dash, ash and bash have it (SC3043).
+# "local" is not in POSIX. dash, busybox ash, bash and the macOS sh all have it.
 # shellcheck disable=SC3043
 set -u
 
@@ -181,7 +181,7 @@ run_case_d() {
       -e FAKE_TOKEN=ghp_x \
       -v "$REPO:/r:ro" \
       -v "$out:/out" \
-      "$image" sh -c '! command -v bash >/dev/null 2>&1 && sh /r/probe.sh --out /out --label test-d --no-disk-test --no-net' \
+      "$image" sh -c '! command -v bash >/dev/null 2>&1 && sh /r/probe.sh --out /out --label test-d --disk-mb 8 --no-net' \
       >"$out/probe.log" 2>&1; then
       fail "$name" "docker run failed"
       continue
@@ -192,6 +192,17 @@ d=json.load(open(glob.glob(sys.argv[1]+"/runner-probe-*.json")[0]))
 v=d["disk"].get("root_mount_options") or ""
 sys.exit(1 if "/" in v or "lowerdir" in v else 0)' "$out"; then
       fail "$name" "disk.root_mount_options holds a path"
+      continue
+    fi
+    # The clock has no GNU date and no perl here. It must use /proc/uptime
+    # (10 ms). The disk test must have rates and no section error.
+    if ! python3 -I -c 'import glob,json,sys
+d=json.load(open(glob.glob(sys.argv[1]+"/runner-probe-*.json")[0]))
+ok = d["meta"]["clock_resolution_ms"] in (1, 10)
+ok = ok and not d["probe"]["errors"]
+ok = ok and isinstance(d["disk_test"].get("write_mibps"), int)
+sys.exit(0 if ok else 1)' "$out"; then
+      fail "$name" "clock resolution, disk test rate or section error"
       continue
     fi
     if verify_output "$name" "$out"; then

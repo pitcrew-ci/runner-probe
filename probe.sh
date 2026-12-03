@@ -34,7 +34,11 @@
 # The sections run through "--section NAME" (SC2317). Many lists split
 # on white space on purpose (SC2086, SC2046). The probe counts files with
 # ls, because the names are not used (SC2012).
-# "local" and "ulimit" are not in POSIX but dash, ash and bash have them (SC3043, SC3045).
+# "local" and "ulimit" are not in POSIX. dash, busybox ash, bash and the macOS
+# sh all have them, so the blanket disable of SC3043 and SC3045 is on purpose.
+# One difference: in dash, "local x" without a value keeps the outer value. So
+# a function must set each local variable before it reads it. A test with a
+# sentinel value for each bare "local x" found no read before a set.
 # shellcheck disable=SC2317,SC2086,SC2046,SC2012,SC1091,SC3043,SC3045
 set -u
 PROBE_SCHEMA="pitcrew.runner-probe/v1"
@@ -81,7 +85,7 @@ to() {
 
 # now_ms: the Unix time in milliseconds.
 now_ms() {
-  local t=""
+  local t="" bt up
   # BSD date has no %N. On macOS go straight to perl.
   [ "$OS_KIND" = macos ] || t=$(date +%s%3N 2>/dev/null)
   case $t in
@@ -89,7 +93,34 @@ now_ms() {
     *) if [ ${#t} -ge 13 ]; then echo "$t"; return; fi ;;
   esac
   if have perl; then perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; return; fi
+  # Linux with no GNU date and no perl (Alpine): the boot time of /proc/stat
+  # plus /proc/uptime. The resolution is 10 ms. It is the same value source
+  # in all processes of the probe.
+  if [ "$OS_KIND" = linux ] && [ -r /proc/uptime ]; then
+    bt=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
+    up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | tr -d .)
+    case $bt$up in
+      ''|*[!0-9]*) ;;
+      *)
+        # Remove the leading zeros: 08 is not a valid number in $(( )).
+        while :; do case $up in 0?*) up=${up#0} ;; *) break ;; esac; done
+        echo $((bt * 1000 + up * 10)); return ;;
+    esac
+  fi
   echo $(($(date +%s) * 1000))
+}
+
+# clock_res: the resolution of now_ms in ms (1, 10 or 1000).
+clock_res() {
+  local t=""
+  [ "$OS_KIND" = macos ] || t=$(date +%s%3N 2>/dev/null)
+  case $t in
+    *[!0-9]*|'') ;;
+    *) if [ ${#t} -ge 13 ]; then echo 1; return; fi ;;
+  esac
+  if have perl; then echo 1; return; fi
+  if [ "$OS_KIND" = linux ] && [ -r /proc/uptime ] && [ -r /proc/stat ]; then echo 10; return; fi
+  echo 1000
 }
 
 # rd FILE: the first line of a file, or nothing.
@@ -240,6 +271,7 @@ s_meta() {
   fb curl "$(have curl && echo 1)"
   fb disk_test "${PROBE_DISK_TEST:-0}"
   fn disk_test_mb "${PROBE_DISK_MB:-}"
+  fn clock_resolution_ms "${PROBE_CLOCK_RES:-}"
   fb net_checks "${PROBE_NET:-0}"
   fb egress_geo "${PROBE_EGRESS_GEO:-0}"
   obj
@@ -554,9 +586,10 @@ print(int(d["read"]["iops"]), int(d["write"]["iops"]), int(d["read"]["bw"]), int
 
 s_disk_test() {
   [ "${PROBE_DISK_TEST:-0}" = 1 ] || { fs skipped "disabled"; obj; return; }
-  local dir=${PROBE_DISK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}} mb=${PROBE_DISK_MB:-256} f t0 t1 ms mode r
+  local dir=${PROBE_DISK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}} mb=${PROBE_DISK_MB:-256} t0 t1 ms mode r
   local gnu=0
   dd --version >/dev/null 2>&1 && gnu=1
+  # f is global: the EXIT trap runs after the function returns (dash).
   f="$dir/runner-probe-dd.$$"
   trap 'rm -f "$f" "$f.fio"* 2>/dev/null' EXIT
   fs dir "$dir"
@@ -580,8 +613,15 @@ s_disk_test() {
   fi
   if [ -n "$mode" ]; then
     ms=$((t1 - t0)); [ $ms -gt 0 ] || ms=1
-    fs write_mode "$mode"; fn write_ms "$ms"; fn write_mibps $((mb * 1000 / ms))
-    r=$((mb * 1000 / ms))
+    fs write_mode "$mode"; fn write_ms "$ms"
+    # With a 1 s clock a rate is false. Give null.
+    r=n/a
+    if [ "${PROBE_CLOCK_RES:-1}" -lt 1000 ]; then
+      r=$((mb * 1000 / ms))
+      fn write_mibps "$r"
+    else
+      fn write_mibps ""
+    fi
     mode=""
     if [ $gnu = 1 ]; then
       t0=$(now_ms)
@@ -593,8 +633,14 @@ s_disk_test() {
     fi
     if [ -n "$mode" ]; then
       ms=$((t1 - t0)); [ $ms -gt 0 ] || ms=1
-      fs read_mode "$mode"; fn read_ms "$ms"; fn read_mibps $((mb * 1000 / ms))
-      sum "Disk test ($dir)" "write $r MiB/s, read $((mb * 1000 / ms)) MiB/s ($mode), $mb MiB"
+      fs read_mode "$mode"; fn read_ms "$ms"
+      if [ "${PROBE_CLOCK_RES:-1}" -lt 1000 ]; then
+        fn read_mibps $((mb * 1000 / ms))
+        sum "Disk test ($dir)" "write $r MiB/s, read $((mb * 1000 / ms)) MiB/s ($mode), $mb MiB"
+      else
+        fn read_mibps ""
+        sum "Disk test ($dir)" "rates n/a (the clock has 1 s resolution), $mb MiB, $mode"
+      fi
     fi
   else
     fs error "dd write failed"
@@ -851,8 +897,8 @@ sc() { to 5 sysctl -n "$1" 2>/dev/null </dev/null | head -n 1; }
 # en_dis TEXT: "enabled" or "disabled" when the text holds that word, else "unknown".
 en_dis() {
   case $1 in
-    *[Dd]isabled*) echo disabled ;;
     *[Ee]nabled*) echo enabled ;;
+    *[Dd]isabled*) echo disabled ;;
     *) echo unknown ;;
   esac
 }
@@ -878,8 +924,8 @@ s_macos() {
   fs sip_status "$(en_dis "$sip")"
   spot=$(to 5 mdutil -s / 2>/dev/null </dev/null | grep -i 'indexing' | head -n 1)
   case $spot in
-    *"Indexing enabled"*) spotv=enabled ;;
-    *"Indexing disabled"*) spotv=disabled ;;
+    *ndexing*isabled*) spotv=disabled ;;
+    *ndexing*nabled*) spotv=enabled ;;
     *) spotv=unknown ;;
   esac
   fs spotlight_root "$spotv"
@@ -1235,6 +1281,8 @@ main() {
   PROBE_WORK=$(mktemp -d "$out/.work.XXXXXX") || exit 0
   export PROBE_T0_MS PROBE_WORK PROBE_DISK_TEST PROBE_DISK_MB PROBE_NET PROBE_EGRESS_GEO
   export PROBE_LABEL="${PROBE_LABEL:-}" PROBE_PLATFORM="${PROBE_PLATFORM:-}"
+  PROBE_CLOCK_RES=$(clock_res)
+  export PROBE_CLOCK_RES
   TIMINGS="" ERRORS=""
   for spec in $SECTIONS; do
     name=${spec%%:*}; lim=${spec#*:}

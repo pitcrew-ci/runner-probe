@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feat/**
   pull_request:
 
 permissions:
@@ -73,7 +72,7 @@ jobs:
       - name: Install python3 and check that bash is absent
         run: |
           apk add --no-cache python3
-          ! command -v bash
+          if command -v bash; then exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -97,11 +96,18 @@ jobs:
       - name: Run tests in alpine:3.22
         run: |
           docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh -c \
-            'apk add --no-cache python3 >/dev/null && ! command -v bash && cp -r /src /r && cd /r && PROBE_SH=/bin/sh sh tests/run.sh'
+            'apk add --no-cache python3 >/dev/null && { command -v bash && exit 1; true; } && cp -r /src /r && cd /r && PROBE_SH=/bin/sh sh tests/run.sh'
 
   action:
-    name: local action
-    runs-on: ubuntu-24.04
+    name: local action (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-24.04
+          - macos-15
+          - windows-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,7 +116,7 @@ jobs:
       - id: probe
         uses: ./
         with:
-          label: ci-action
+          label: ci-action-${{ matrix.runner }}
           platform: github
           disk-test: 'false'
           net-checks: 'false'

@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Run the four runner-probe test cases.
+set -u
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PROBE="$REPO/probe.sh"
+CHECK="$REPO/tests/check_json.py"
+
+mkdir -p "$REPO/build"
+WORK=$(mktemp -d "$REPO/build/test.XXXXXX")
+cleanup() {
+  rm -rf "$WORK"
+  rmdir "$REPO/build" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+PASSED=0
+FAILED=0
+SKIPPED=0
+
+pass() {
+  echo "PASS: $1"
+  PASSED=$((PASSED + 1))
+}
+
+fail() {
+  echo "FAIL: $1 ($2)"
+  FAILED=$((FAILED + 1))
+}
+
+skip() {
+  echo "SKIP: $1 ($2)"
+  SKIPPED=$((SKIPPED + 1))
+}
+
+# Validate one output directory: one JSON file, check_json.py exit 0, no leaked token.
+verify_output() {
+  local name=$1 out=$2 json="" count f
+  for f in "$out"/runner-probe-*.json; do
+    [ -f "$f" ] || continue
+    if [ -n "$json" ]; then
+      fail "$name" "more than one JSON output file"
+      return 1
+    fi
+    json=$f
+  done
+  if [ -z "$json" ] || [ ! -s "$json" ]; then
+    fail "$name" "missing or empty JSON output"
+    return 1
+  fi
+  if [ ! -f "$CHECK" ]; then
+    fail "$name" "missing tests/check_json.py"
+    return 1
+  fi
+  local msg
+  if ! msg=$(python3 "$CHECK" "$json" 2>&1); then
+    fail "$name" "check_json.py failed: $msg"
+    return 1
+  fi
+  count=$(grep -c ghp_x "$json" || true)
+  if [ "$count" -ne 0 ]; then
+    fail "$name" "token leaked in JSON output"
+    return 1
+  fi
+  for f in "$out"/runner-probe-*.md; do
+    [ -f "$f" ] || continue
+    count=$(grep -c ghp_x "$f" || true)
+    if [ "$count" -ne 0 ]; then
+      fail "$name" "token leaked in summary output"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Build a directory of symlinks to needed tools from /usr/bin and /bin,
+# excluding python3 and jq.
+make_restricted_bin() {
+  local dst=$1 tool dir
+  mkdir -p "$dst"
+  for tool in \
+    apk awk basename bash cat chronyc curl cut date dd df dirname \
+    dpkg-query du getconf grep head id ls lscpu lspci mkdir mktemp mv \
+    nproc pgrep printf ps readlink resolvectl rm rpm sed sh sleep sort \
+    sudo sync systemctl systemd-detect-virt tail timedatectl timeout tr \
+    true uname wc docker; do
+    for dir in /usr/bin /bin; do
+      if [ -x "$dir/$tool" ]; then
+        ln -sf "$dir/$tool" "$dst/$tool"
+        break
+      fi
+    done
+  done
+}
+
+# Case (a): --no-disk-test --no-net
+run_case_a() {
+  local name="case a (--no-disk-test --no-net)"
+  local out="$WORK/case-a"
+  mkdir -p "$out"
+  if ! FAKE_TOKEN=ghp_x bash "$PROBE" --out "$out" --label test-a --no-disk-test --no-net >"$out/probe.log" 2>&1; then
+    fail "$name" "probe.sh exited non-zero"
+    return
+  fi
+  if verify_output "$name" "$out"; then
+    pass "$name"
+  fi
+}
+
+# Case (b): --no-disk-test --no-net with PATH limited to tools without python3 or jq
+run_case_b() {
+  local name="case b (no python3 or jq)"
+  local out="$WORK/case-b"
+  local bin_dir="$WORK/bin-no-py-jq"
+  mkdir -p "$out"
+  make_restricted_bin "$bin_dir"
+  if PATH="$bin_dir" command -v python3 >/dev/null 2>&1 || PATH="$bin_dir" command -v jq >/dev/null 2>&1; then
+    fail "$name" "python3 or jq present in restricted PATH"
+    return
+  fi
+  if ! env -u PYTHONHOME -u PYTHONPATH PATH="$bin_dir" FAKE_TOKEN=ghp_x \
+    "$bin_dir/bash" "$PROBE" --out "$out" --label test-b --no-disk-test --no-net >"$out/probe.log" 2>&1; then
+    fail "$name" "probe.sh exited non-zero"
+    return
+  fi
+  if verify_output "$name" "$out"; then
+    pass "$name"
+  fi
+}
+
+# Case (c): --budget 2
+run_case_c() {
+  local name="case c (--budget 2)"
+  local out="$WORK/case-c"
+  mkdir -p "$out"
+  if ! FAKE_TOKEN=ghp_x bash "$PROBE" --out "$out" --label test-c --budget 2 >"$out/probe.log" 2>&1; then
+    fail "$name" "probe.sh exited non-zero"
+    return
+  fi
+  if verify_output "$name" "$out"; then
+    pass "$name"
+  fi
+}
+
+# Case (d): case (a) inside alpine:3.22 with bash installed
+run_case_d() {
+  local name="case d (alpine:3.22)"
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip "$name" "docker is not available"
+    return
+  fi
+  if ! docker image inspect alpine:3.22 >/dev/null 2>&1; then
+    if ! docker pull alpine:3.22 >/dev/null 2>&1; then
+      skip "$name" "alpine:3.22 image is not available"
+      return
+    fi
+  fi
+  local out="$WORK/case-d"
+  mkdir -p "$out"
+  if ! docker run --rm \
+    -e FAKE_TOKEN=ghp_x \
+    -v "$REPO:/r:ro" \
+    -v "$out:/out" \
+    alpine:3.22 sh -c 'apk add --no-cache bash >/dev/null && bash /r/probe.sh --out /out --label test-d --no-disk-test --no-net' \
+    >"$out/probe.log" 2>&1; then
+    fail "$name" "docker run failed"
+    return
+  fi
+  if verify_output "$name" "$out"; then
+    pass "$name"
+  fi
+}
+
+run_case_a
+run_case_b
+run_case_c
+run_case_d
+
+echo "Results: $PASSED passed, $FAILED failed, $SKIPPED skipped"
+[ "$FAILED" -eq 0 ]

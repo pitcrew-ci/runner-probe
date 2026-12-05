@@ -5,11 +5,15 @@
 
 # runner-probe
 
-runner-probe records the defaults and the hardware of a CI runner. The
-GitHub Action runs it as one job on any GitHub Actions runner platform.
-Only the `runs-on` label changes between platforms. It needs no secrets, and it sends no
-data. The output is one JSON file and a short job summary, in a workflow
-artifact.
+runner-probe records the defaults and the hardware of a GitHub Actions
+runner. The action in this repository runs it as one job on any
+GitHub-hosted runner platform. Only the `runs-on` label changes between
+platforms. It needs no secrets, and it sends no data. The output is one
+JSON file and a short job summary, in a workflow artifact.
+
+The CI tests of this repository run on GitHub-hosted runners only. The
+script `probe.sh` needs only a POSIX sh, and `pit telemetry` runs it. The
+action and the job summary use GitHub Actions features.
 
 Use it to compare runner platforms: their CPU, memory, disks, network,
 preinstalled tools, container tools and the time to the first step.

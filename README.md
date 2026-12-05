@@ -1,8 +1,13 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/brand/banner-dark.svg">
+  <img src=".github/brand/banner.svg" alt="PitCrew runner-probe" width="100%">
+</picture>
+
 # runner-probe
 
-runner-probe records the defaults and the hardware of a GitHub Actions
-runner. It runs as one job on any runner platform. Only the `runs-on`
-label changes between platforms. It needs no secrets, and it sends no
+runner-probe records the defaults and the hardware of a CI runner. The
+GitHub Action runs it as one job on any GitHub Actions runner platform.
+Only the `runs-on` label changes between platforms. It needs no secrets, and it sends no
 data. The output is one JSON file and a short job summary, in a workflow
 artifact.
 

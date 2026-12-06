@@ -12,7 +12,7 @@ permissions:
 jobs:
   lint:
     name: lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,11 +33,12 @@ jobs:
       matrix:
         include:
           - { name: 'dash, ubuntu-24.04', runner: ubuntu-24.04, sh: /usr/bin/dash }
-          - { name: 'dash, ubuntu-24.04-arm', runner: ubuntu-24.04-arm, sh: /usr/bin/dash }
-          - { name: 'bash 5, ubuntu-24.04', runner: ubuntu-24.04, sh: /bin/bash }
-          - { name: 'sh, macos-15', runner: macos-15, sh: /bin/sh }
-          - { name: 'sh, macos-15-intel', runner: macos-15-intel, sh: /bin/sh }
-          - { name: 'bash 3.2, macos-15', runner: macos-15, sh: /bin/bash }
+          - { name: 'dash, ubuntu-26.04', runner: ubuntu-26.04, sh: /usr/bin/dash }
+          - { name: 'dash, ubuntu-26.04-arm', runner: ubuntu-26.04-arm, sh: /usr/bin/dash }
+          - { name: 'bash 5, ubuntu-26.04', runner: ubuntu-26.04, sh: /bin/bash }
+          - { name: 'sh, macos-26', runner: macos-26, sh: /bin/sh }
+          - { name: 'sh, macos-26-intel', runner: macos-26-intel, sh: /bin/sh }
+          - { name: 'bash 3.2, macos-26', runner: macos-26, sh: /bin/bash }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -65,8 +66,8 @@ jobs:
   # docker run on the host (job alpine-docker).
   alpine-container:
     name: alpine container (x64, no bash)
-    runs-on: ubuntu-24.04
-    container: alpine:3.22
+    runs-on: ubuntu-26.04
+    container: alpine:3.25
     timeout-minutes: 15
     steps:
       - name: Install python3 and check that bash is absent
@@ -87,15 +88,17 @@ jobs:
         runner:
           - ubuntu-24.04
           - ubuntu-24.04-arm
+          - ubuntu-26.04
+          - ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run tests in alpine:3.22
+      - name: Run tests in alpine:3.25
         run: |
-          docker run --rm -v "$PWD:/src:ro" alpine:3.22 sh -c \
+          docker run --rm -v "$PWD:/src:ro" alpine:3.25 sh -c \
             'apk add --no-cache python3 >/dev/null && { command -v bash && exit 1; true; } && cp -r /src /r && cd /r && PROBE_SH=/bin/sh sh tests/run.sh'
 
   action:
@@ -104,8 +107,8 @@ jobs:
       fail-fast: false
       matrix:
         runner:
-          - ubuntu-24.04
-          - macos-15
+          - ubuntu-26.04
+          - macos-26
           - windows-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15

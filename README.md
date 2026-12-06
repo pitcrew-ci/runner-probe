@@ -37,7 +37,7 @@ Add one step to a workflow job:
 ```yaml
 - uses: pitcrew-ci/runner-probe@v0
   with:
-    label: ubuntu-24.04
+    label: ubuntu-26.04
     platform: github
 ```
 
@@ -79,7 +79,7 @@ Requires: a POSIX sh. The probe needs no bash. The tests run in CI with
 these shells:
 
 - dash (Ubuntu), `sh tests/run.sh` with `PROBE_SH=/usr/bin/dash`.
-- busybox ash in `alpine:3.22` and `busybox:musl`, with no bash installed.
+- busybox ash in `alpine:3.25` and `busybox:musl`, with no bash installed.
 - the macOS `/bin/sh` (bash 3.2 in POSIX mode) and `/bin/bash` 3.2.
 - bash 5 on Ubuntu.
 
@@ -103,7 +103,7 @@ The probe runs on Alpine (musl, busybox) with the default `sh`.
   tools. The result has no error entry in this case. These optional
   packages add detail: `util-linux` (the `lscpu` fields of the cpu
   section), `python3` or `jq` (JSON checks), `perl` (a 1 ms clock).
-- The tests run in `alpine:3.22` in CI (jobs `alpine-container` and
+- The tests run in `alpine:3.25` in CI (jobs `alpine-container` and
   `alpine-docker`, x64 and arm64). The container has no bash.
 - In a GitHub container job on Alpine, JavaScript actions run on x64
   runners only. The local action of this repository is a composite action

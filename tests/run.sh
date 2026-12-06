@@ -160,10 +160,10 @@ run_case_c() {
 }
 
 # Case (d): case (a) inside images with busybox ash and no bash:
-# alpine:3.22 and busybox:musl. The image has no bash. The test fails when it has.
+# alpine:3.25 and busybox:musl. The image has no bash. The test fails when it has.
 run_case_d() {
   local image name out
-  for image in alpine:3.22 busybox:musl; do
+  for image in alpine:3.25 busybox:musl; do
     name="case d ($image, no bash)"
     if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
       skip "$name" "docker is not available"

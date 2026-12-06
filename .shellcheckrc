@@ -1,0 +1,3 @@
+# probe.sh calls its section functions (s_*) and helpers by name from a list.
+# shellcheck 0.11 (ubuntu-26.04) reports them as never invoked (SC2329).
+disable=SC2329
